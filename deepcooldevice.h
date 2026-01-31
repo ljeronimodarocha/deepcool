@@ -9,10 +9,11 @@
 #include "device.h"
 
 enum DisplayMode {
-    MODE_CPU_INFO = 0,
-    MODE_GPU_INFO = 1,
+    MODE_CPU_INFO = 0,      // CPU temp main, CPU GHz bottom
+    MODE_GPU_INFO = 1,      // CPU temp main, GPU temp bottom
     MODE_SYSTEM_OVERVIEW = 2,
-    MODE_CUSTOM = 3
+    MODE_CUSTOM = 3,
+    MODE_GPU_FOCUS = 4      // GPU temp main (with LED), CPU temp bottom
 };
 
 struct SystemData {
@@ -43,23 +44,17 @@ public:
     QString getDeviceName() const override { return deviceName; }
     QString getDeviceInfo() const override;
 
-    // Legacy method for backward compatibility
-    bool openDevice(const DeviceInfo &deviceInfo);
-    void closeDevice();
+    // High-level DeepCool-specific commands
+    bool sendStatusRequest();  // Handshake/init
+    bool initMachineInfoMode();  // Try to switch device to Machine Info mode
+    bool setDisplayMode(DisplayMode mode);
+    bool updateDisplay(const SystemData &data);
 
     // Device verification
     bool verifyDevice();
 
-    // High-level DeepCool-specific commands
-    bool sendStatusRequest();  // Handshake/init
-    bool setDisplayMode(DisplayMode mode);
-    bool updateDisplay(const SystemData &data);
-    bool setAlarm(bool enabled);
-    bool setUpdateInterval(int milliseconds);
-
 private:
     DeviceType deviceType;
-    bool openedViaLegacyMethod;  // Track if opened via old openDevice() method
 
     // For USB vendor-specific devices
     libusb_context *usbContext;
@@ -82,8 +77,6 @@ private:
 
     // Command bytes (reverse-engineered from USB capture)
     static const quint8 CMD_UPDATE_DISPLAY = 0x01;  // Send display data
-    static const quint8 CMD_SET_MODE = 0x02;        // Set display mode (unconfirmed)
-    static const quint8 CMD_SET_ALARM = 0x03;       // Set alarm (unconfirmed)
     static const quint8 CMD_STATUS_REQUEST = 0x10;  // Status/handshake request
 
     static const int PACKET_SIZE = 48;  // MYSTIQUE uses 48-byte packets

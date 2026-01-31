@@ -10,10 +10,9 @@
  *   -l, --list           List available devices and exit
  *   -d, --device <path>  Device path (e.g., /dev/hidraw0) or index (0, 1, ...)
  *   -i, --interval <ms>  Update interval in milliseconds (default: 1000)
- *   -m, --mode <mode>    Display mode: cpu, gpu, system, custom (default: cpu)
+ *   -m, --mode <mode>    Display mode: cpu, gpu, gpu_focus (default: cpu)
  *   -f, --fahrenheit     Use Fahrenheit instead of Celsius
- *   -a, --alarm          Enable temperature alarm
- *   -v, --verbose        Enable verbose output
+ *   -V, --verbose        Enable verbose output
  *   -D, --daemon         Run as daemon (fork to background)
  *   -h, --help           Show help message
  */
@@ -141,29 +140,75 @@ bool daemonize() {
 }
 
 float getCPUTemperature(bool useFahrenheit) {
-    // Try multiple thermal zone sources
-    QStringList thermalPaths = {
-        "/sys/class/thermal/thermal_zone0/temp",
-        "/sys/class/hwmon/hwmon0/temp1_input",
-        "/sys/class/hwmon/hwmon1/temp1_input",
-        "/sys/class/hwmon/hwmon2/temp1_input"
-    };
+    float celsius = 0.0f;
 
-    for (const QString& path : thermalPaths) {
-        QFile tempFile(path);
-        if (tempFile.open(QIODevice::ReadOnly)) {
-            QTextStream in(&tempFile);
-            QString temp = in.readAll().trimmed();
-            float celsius = temp.toFloat() / 1000.0f;
-            tempFile.close();
+    // First, try to find coretemp (Intel) or k10temp (AMD) in hwmon
+    // This gives the actual CPU package temperature like 'sensors' command
+    QDir hwmonDir("/sys/class/hwmon");
+    QStringList hwmons = hwmonDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
 
-            if (celsius > 0 && celsius < 150) {  // Sanity check
-                if (useFahrenheit) {
-                    return celsius * 9.0f / 5.0f + 32.0f;
+    for (const QString& hwmon : hwmons) {
+        QString namePath = QString("/sys/class/hwmon/%1/name").arg(hwmon);
+        QFile nameFile(namePath);
+        if (nameFile.open(QIODevice::ReadOnly)) {
+            QString name = QTextStream(&nameFile).readAll().trimmed();
+            nameFile.close();
+
+            // Intel CPU: coretemp, AMD CPU: k10temp
+            if (name == "coretemp" || name == "k10temp") {
+                // Try to find the package/Tctl temperature (usually temp1)
+                // Also check for highest core temperature
+                float maxTemp = 0.0f;
+
+                // Check temp1 through temp20 (covers most CPUs)
+                for (int i = 1; i <= 20; i++) {
+                    QString tempPath = QString("/sys/class/hwmon/%1/temp%2_input").arg(hwmon).arg(i);
+                    QFile tempFile(tempPath);
+                    if (tempFile.open(QIODevice::ReadOnly)) {
+                        float temp = QTextStream(&tempFile).readAll().trimmed().toFloat() / 1000.0f;
+                        tempFile.close();
+                        if (temp > maxTemp && temp < 150) {
+                            maxTemp = temp;
+                        }
+                    }
                 }
-                return celsius;
+
+                if (maxTemp > 0) {
+                    celsius = maxTemp;
+                    break;
+                }
             }
         }
+    }
+
+    // Fallback: try thermal zones if hwmon didn't work
+    if (celsius <= 0) {
+        QStringList thermalPaths = {
+            "/sys/class/thermal/thermal_zone0/temp",
+            "/sys/class/thermal/thermal_zone1/temp",
+            "/sys/class/thermal/thermal_zone2/temp"
+        };
+
+        for (const QString& path : thermalPaths) {
+            QFile tempFile(path);
+            if (tempFile.open(QIODevice::ReadOnly)) {
+                QTextStream in(&tempFile);
+                QString temp = in.readAll().trimmed();
+                float tempCelsius = temp.toFloat() / 1000.0f;
+                tempFile.close();
+
+                if (tempCelsius > celsius && tempCelsius < 150) {
+                    celsius = tempCelsius;
+                }
+            }
+        }
+    }
+
+    if (celsius > 0) {
+        if (useFahrenheit) {
+            return celsius * 9.0f / 5.0f + 32.0f;
+        }
+        return celsius;
     }
 
     return 0.0f;
@@ -370,6 +415,7 @@ DisplayMode parseDisplayMode(const QString& mode) {
     QString m = mode.toLower();
     if (m == "cpu" || m == "0") return MODE_CPU_INFO;
     if (m == "gpu" || m == "1") return MODE_GPU_INFO;
+    if (m == "gpu_focus" || m == "4") return MODE_GPU_FOCUS;
     if (m == "system" || m == "2") return MODE_SYSTEM_OVERVIEW;
     if (m == "custom" || m == "3") return MODE_CUSTOM;
     return MODE_CPU_INFO;
@@ -404,16 +450,12 @@ int main(int argc, char *argv[])
     parser.addOption(intervalOption);
 
     QCommandLineOption modeOption(QStringList() << "m" << "mode",
-        "Display mode: cpu, gpu, system, custom", "mode", "cpu");
+        "Display mode: cpu, gpu, gpu_focus", "mode", "cpu");
     parser.addOption(modeOption);
 
     QCommandLineOption fahrenheitOption(QStringList() << "f" << "fahrenheit",
         "Use Fahrenheit instead of Celsius");
     parser.addOption(fahrenheitOption);
-
-    QCommandLineOption alarmOption(QStringList() << "a" << "alarm",
-        "Enable temperature alarm");
-    parser.addOption(alarmOption);
 
     QCommandLineOption verboseOption(QStringList() << "V" << "verbose",
         "Enable verbose output");
@@ -502,26 +544,29 @@ int main(int argc, char *argv[])
 
     logInfo("Device opened successfully.");
 
+    // Always initialize the device to Machine Info mode
+    logInfo("Initializing device...");
+    if (device.initMachineInfoMode()) {
+        logInfo("Device initialized successfully.");
+    } else {
+        logInfo("Warning: Device init returned false, display may not update.");
+    }
+
     // Parse options
     int interval = parser.value(intervalOption).toInt();
     if (interval < 100) interval = 100;
     if (interval > 10000) interval = 10000;
 
     bool useFahrenheit = parser.isSet(fahrenheitOption);
-    bool enableAlarm = parser.isSet(alarmOption);
     DisplayMode displayMode = parseDisplayMode(parser.value(modeOption));
 
     logInfo(QString("Update interval: %1 ms").arg(interval));
     logInfo(QString("Display mode: %1").arg(parser.value(modeOption)));
     logInfo(QString("Temperature unit: %1").arg(useFahrenheit ? "Fahrenheit" : "Celsius"));
-    logInfo(QString("Alarm: %1").arg(enableAlarm ? "enabled" : "disabled"));
     logInfo("");
 
-    // Set display mode
+    // Set display mode (affects what's shown in GHz position)
     device.setDisplayMode(displayMode);
-
-    // Set alarm
-    device.setAlarm(enableAlarm);
 
     // Initial CPU usage read (need two samples)
     getCPUUsage();
