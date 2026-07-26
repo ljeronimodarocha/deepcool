@@ -261,7 +261,7 @@ The upload commands use the same 48-byte packet structure on **endpoint 0x01**.
 | `0x0D` | 0x01 | Upload image data (chunked) |
 | `0x0E` | 0x01 | Commit uploaded image to slot |
 | `0x0F` | 0x01 | Remove image from slot |
-| `0x11` | 0x01 | Request image info/status |
+| `0x11` | 0x01 | Query image info/status (pass slot number) |
 
 ### Image Upload Procedure
 
@@ -270,6 +270,7 @@ The upload commands use the same 48-byte packet structure on **endpoint 0x01**.
 3. **Transfer Chunks**: Send command `0x0D` repeatedly with chunk data (max 44 bytes per chunk)
 4. **Commit**: Send command `0x0E` with slot number to save the image
 5. **Verify**: Send command `0x11` to verify the image was saved
+6. **List Images**: Send command `0x11` for each slot (0-8) to query occupancy
 
 ### Image Parameters
 

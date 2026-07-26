@@ -16,6 +16,7 @@
  *   -G, --upload-gif <path> Upload a GIF file to the device
  *   -s, --slot <slot>    Image slot number (0-8, default: 0)
  *   -R, --remove-image   Remove an uploaded image from the device
+ *   -L, --list-images    List uploaded images on the device
  *   -V, --verbose        Enable verbose output
  *   -D, --daemon         Run as daemon (fork to background)
  *   -h, --help           Show help message
@@ -490,6 +491,10 @@ int main(int argc, char *argv[])
         "Remove an uploaded image from the device");
     parser.addOption(removeImageOption);
 
+    QCommandLineOption listImagesOption(QStringList() << "L" << "list-images",
+        "List uploaded images on the device");
+    parser.addOption(listImagesOption);
+
     parser.process(app);
 
     g_verbose = parser.isSet(verboseOption);
@@ -654,6 +659,14 @@ int main(int argc, char *argv[])
         } else {
             logError("Failed to remove image.");
         }
+        device.close();
+        logInfo("Done.");
+        return 0;
+    }
+
+    if (parser.isSet(listImagesOption)) {
+        logInfo("Listing uploaded images on device...");
+        device.listImages();
         device.close();
         logInfo("Done.");
         return 0;

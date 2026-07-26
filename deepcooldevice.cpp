@@ -695,6 +695,56 @@ bool DeepCoolDevice::removeImage(int slot)
     return true;
 }
 
+bool DeepCoolDevice::listImages()
+{
+    if (!isOpen()) {
+        return false;
+    }
+
+    initImageMode();
+
+    for (int slot = 0; slot < IMAGE_MAX_SLOTS; ++slot) {
+        QByteArray payload;
+        payload.append(static_cast<char>(0x04));  // query flag
+        payload.append(static_cast<char>(slot & 0xFF));
+
+        QByteArray packet = buildPacket(CMD_IMAGE_REQUEST, payload);
+
+        if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+            int transferred = 0;
+            int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+                (unsigned char*)packet.data(), packet.size(),
+                &transferred, 1000);
+            if (ret < 0) {
+                continue;
+            }
+            usleep(50000);
+            QByteArray response(64, 0);
+            libusb_bulk_transfer(deviceHandle, 0x81,
+                (unsigned char*)response.data(), 64,
+                &transferred, 1000);
+
+            if (response.size() >= 6 && static_cast<quint8>(response[5]) != 0x00) {
+                // Slot has data - parse size from response
+                // Byte 3-6 may contain file size info (depends on device firmware)
+                qDebug() << QString("Slot %1: occupied").arg(slot);
+            } else {
+                qDebug() << QString("Slot %1: empty").arg(slot);
+            }
+        } else if (deviceType == DEVICE_TYPE_HID) {
+            if (!sendData(packet)) {
+                continue;
+            }
+            QByteArray response = receiveData(64);
+            if (!response.isEmpty()) {
+                qDebug() << QString("Slot %1: queried").arg(slot);
+            }
+        }
+    }
+
+    return true;
+}
+
 bool DeepCoolDevice::uploadImageData(const QByteArray &imageData, int slot)
 {
     if (!isOpen()) {

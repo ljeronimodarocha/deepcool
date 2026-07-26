@@ -71,6 +71,7 @@ public:
     bool uploadGif(const QString &gifPath, int slot = 0);  // Upload an animated GIF
     bool removeImage(int slot = 0);  // Remove uploaded image from slot
     bool uploadImageData(const QByteArray &imageData, int slot = 0);  // Upload raw image bytes
+    bool listImages();  // List uploaded images in all slots
 
     // Device verification
     bool verifyDevice();

@@ -81,6 +81,22 @@ sudo ./build/bin/deepcool-cli -G /path/to/animation.gif --slot 1
 sudo ./build/bin/deepcool-cli --upload-gif /home/user/anim.gif -s 1
 ```
 
+### Image Management Commands
+
+```bash
+# List uploaded images on the device
+sudo deepcool-cli --list-images
+
+# Upload an image to slot 0 (max 5MB)
+sudo deepcool-cli -I /path/to/image.jpg --slot 0
+
+# Upload a GIF to slot 1 (max 25MB)
+sudo deepcool-cli -G /path/to/anim.gif -s 1
+
+# Remove an image from slot 0
+sudo deepcool-cli -R -s 0
+```
+
 ### Options
 
 | Option | Description |
@@ -94,6 +110,7 @@ sudo ./build/bin/deepcool-cli --upload-gif /home/user/anim.gif -s 1
 | `-G, --upload-gif <path>` | Upload a GIF file to the device |
 | `-s, --slot <slot>` | Image slot number (0-8, default: 0) |
 | `-R, --remove-image` | Remove an uploaded image from slot |
+| `-L, --list-images` | List uploaded images on the device |
 | `-V, --verbose` | Enable verbose output |
 | `-D, --daemon` | Run as daemon (fork to background) |
 | `-h, --help` | Show help message |
