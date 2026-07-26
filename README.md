@@ -93,6 +93,7 @@ sudo ./build/bin/deepcool-cli --upload-gif /home/user/anim.gif -s 1
 | `-I, --upload-image <path>` | Upload an image file to the device |
 | `-G, --upload-gif <path>` | Upload a GIF file to the device |
 | `-s, --slot <slot>` | Image slot number (0-8, default: 0) |
+| `-R, --remove-image` | Remove an uploaded image from slot |
 | `-V, --verbose` | Enable verbose output |
 | `-D, --daemon` | Run as daemon (fork to background) |
 | `-h, --help` | Show help message |
