@@ -248,6 +248,75 @@ rotation value (0x00-0x03). Byte 5 remains 0xFF when in Machine Info mode.
 - Images/GIFs uploaded via Windows software persist in device memory
 - The protocol was reverse-engineered from USB captures of the Windows DeepCreative software
 
+## Image/GIF Upload Protocol
+
+The MYSTIQUE 360 supports uploading custom images and animated GIFs via the DeepCreative software.
+The upload commands use the same 48-byte packet structure on **endpoint 0x01**.
+
+### Image Mode Commands
+
+| Command | Endpoint | Description |
+|---------|----------|-------------|
+| `0x0C` | 0x01 | Switch to Image mode |
+| `0x0D` | 0x01 | Upload image data (chunked) |
+| `0x0E` | 0x01 | Commit uploaded image to slot |
+| `0x0F` | 0x01 | Remove image from slot |
+| `0x11` | 0x01 | Request image info/status |
+
+### Image Upload Procedure
+
+1. **Switch to Image Mode**: Send command `0x0C` on endpoint 0x01
+2. **Initiate Upload**: Send command `0x0D` with payload containing slot number and file size (uint32 LE)
+3. **Transfer Chunks**: Send command `0x0D` repeatedly with chunk data (max 44 bytes per chunk)
+4. **Commit**: Send command `0x0E` with slot number to save the image
+5. **Verify**: Send command `0x11` to verify the image was saved
+
+### Image Parameters
+
+| Parameter | Value |
+|-----------|-------|
+| Max images per device | 9 |
+| Max image size | 5 MB |
+| Max GIF size | 25 MB |
+| LCD resolution | 640x480 |
+| Pixel format | RGB565 (likely) |
+| GIF handling | Converted to JPG frames by DeepCreative |
+
+### Initiation Payload (command 0x0D)
+
+```
+Byte 0:  0x01 (upload start flag)
+Byte 1:  Slot number (0-8)
+Byte 2-5: File size (uint32 little-endian)
+```
+
+### Chunk Payload (command 0x0D)
+
+```
+Byte 0:  0x02 (chunk flag)
+Byte 1:  Chunk index
+Byte 2-45: Image data (up to 44 bytes)
+```
+
+### Commit Payload (command 0x0E)
+
+```
+Byte 0:  0x03 (commit flag)
+Byte 1:  Slot number (0-8)
+```
+
+### Status Response
+
+Query current mode with command `0x10` on endpoint 0x02:
+- Byte 5 = `0xFF` = Machine Info mode
+- Byte 5 = `0x00` = Image/GIF mode
+
+## References
+
+- Implementation: `deepcooldevice.cpp`
+- Protocol reverse-engineered from USB captures of Windows DeepCreative software
+- DeepCreative API endpoints: `mystique/upload-image`, `mystique/remove-image`
+
 ## References
 
 - Implementation: `deepcooldevice.cpp`

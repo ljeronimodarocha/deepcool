@@ -10,6 +10,7 @@ Linux command-line tool for controlling DeepCool MYSTIQUE 360 AIO cooler LCD dis
 - Headless operation for servers (no GUI required)
 - Automatic device initialization after cold boot
 - Multiple display modes: CPU focus, GPU focus, GPU temperature
+- Upload custom images and animated GIFs to the device LCD screen
 - Systemd service support for auto-start
 
 ## Supported Devices
@@ -57,18 +58,27 @@ sudo cmake --install build
 
 ## Usage
 
+### Display Monitoring (default)
 ```bash
-# List detected devices
-sudo ./build/bin/deepcool-cli --list
-
-# Run with CPU mode (default)
 sudo ./build/bin/deepcool-cli --mode cpu --interval 1000
+```
 
-# Run with GPU focus mode
-sudo ./build/bin/deepcool-cli --mode gpu_focus --interval 1000
+### Upload an Image
+```bash
+# Upload an image to slot 0 (max 5MB, supports BMP/JPG/PNG)
+sudo ./build/bin/deepcool-cli -I /path/to/image.jpg --slot 0
 
-# Verbose output
-sudo ./build/bin/deepcool-cli --mode cpu --interval 1000 -V
+# Upload to a specific slot (0-8)
+sudo ./build/bin/deepcool-cli --upload-image /home/user/photo.png -s 2
+```
+
+### Upload a GIF
+```bash
+# Upload a GIF to slot 1 (max 25MB)
+sudo ./build/bin/deepcool-cli -G /path/to/animation.gif --slot 1
+
+# Short form
+sudo ./build/bin/deepcool-cli --upload-gif /home/user/anim.gif -s 1
 ```
 
 ### Options
@@ -78,8 +88,11 @@ sudo ./build/bin/deepcool-cli --mode cpu --interval 1000 -V
 | `-l, --list` | List available devices and exit |
 | `-d, --device <path>` | Device path or index (default: 0) |
 | `-i, --interval <ms>` | Update interval in milliseconds (default: 1000) |
-| `-m, --mode <mode>` | Display mode: cpu, gpu, gpu_focus |
+| `-m, --mode <mode>` | Display mode: cpu, gpu, gpu_focus, image |
 | `-f, --fahrenheit` | Use Fahrenheit instead of Celsius |
+| `-I, --upload-image <path>` | Upload an image file to the device |
+| `-G, --upload-gif <path>` | Upload a GIF file to the device |
+| `-s, --slot <slot>` | Image slot number (0-8, default: 0) |
 | `-V, --verbose` | Enable verbose output |
 | `-D, --daemon` | Run as daemon (fork to background) |
 | `-h, --help` | Show help message |

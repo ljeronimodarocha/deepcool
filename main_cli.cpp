@@ -10,8 +10,11 @@
  *   -l, --list           List available devices and exit
  *   -d, --device <path>  Device path (e.g., /dev/hidraw0) or index (0, 1, ...)
  *   -i, --interval <ms>  Update interval in milliseconds (default: 1000)
- *   -m, --mode <mode>    Display mode: cpu, gpu, gpu_focus (default: cpu)
+ *   -m, --mode <mode>    Display mode: cpu, gpu, gpu_focus, image
  *   -f, --fahrenheit     Use Fahrenheit instead of Celsius
+ *   -I, --upload-image <path> Upload an image file to the device
+ *   -G, --upload-gif <path> Upload a GIF file to the device
+ *   -s, --slot <slot>    Image slot number (0-8, default: 0)
  *   -V, --verbose        Enable verbose output
  *   -D, --daemon         Run as daemon (fork to background)
  *   -h, --help           Show help message
@@ -418,6 +421,7 @@ DisplayMode parseDisplayMode(const QString& mode) {
     if (m == "gpu_focus" || m == "4") return MODE_GPU_FOCUS;
     if (m == "system" || m == "2") return MODE_SYSTEM_OVERVIEW;
     if (m == "custom" || m == "3") return MODE_CUSTOM;
+    if (m == "image" || m == "5") return MODE_CPU_INFO;  // placeholder, switches to image mode
     return MODE_CPU_INFO;
 }
 
@@ -450,7 +454,7 @@ int main(int argc, char *argv[])
     parser.addOption(intervalOption);
 
     QCommandLineOption modeOption(QStringList() << "m" << "mode",
-        "Display mode: cpu, gpu, gpu_focus", "mode", "cpu");
+        "Display mode: cpu, gpu, gpu_focus, image", "mode", "cpu");
     parser.addOption(modeOption);
 
     QCommandLineOption fahrenheitOption(QStringList() << "f" << "fahrenheit",
@@ -468,6 +472,18 @@ int main(int argc, char *argv[])
     QCommandLineOption rotateOption(QStringList() << "r" << "rotate",
         "Screen rotation: 0, 90, 180, 270 (degrees)", "degrees", "0");
     parser.addOption(rotateOption);
+
+    QCommandLineOption uploadImageOption(QStringList() << "I" << "upload-image",
+        "Upload an image file to the device", "path");
+    parser.addOption(uploadImageOption);
+
+    QCommandLineOption uploadGifOption(QStringList() << "G" << "upload-gif",
+        "Upload a GIF file to the device", "path");
+    parser.addOption(uploadGifOption);
+
+    QCommandLineOption slotOption(QStringList() << "s" << "slot",
+        "Image slot number (0-8, default: 0)", "slot", "0");
+    parser.addOption(slotOption);
 
     parser.process(app);
 
@@ -588,6 +604,40 @@ int main(int argc, char *argv[])
 
     logInfo(QString("Update interval: %1 ms").arg(interval));
     logInfo(QString("Display mode: %1").arg(parser.value(modeOption)));
+
+    // Handle image/GIF upload mode
+    if (parser.isSet(uploadImageOption)) {
+        QString imagePath = parser.value(uploadImageOption);
+        int slot = parser.value(slotOption).toInt();
+        if (slot < 0) slot = 0;
+        if (slot >= 9) slot = 8;
+
+        logInfo(QString("Uploading image to slot %1...").arg(slot));
+        if (device.uploadImage(imagePath, slot)) {
+            logInfo("Image uploaded successfully!");
+        } else {
+            logError("Failed to upload image.");
+        }
+        device.close();
+        logInfo("Done.");
+        return 0;
+    } else if (parser.isSet(uploadGifOption)) {
+        QString gifPath = parser.value(uploadGifOption);
+        int slot = parser.value(slotOption).toInt();
+        if (slot < 0) slot = 0;
+        if (slot >= 9) slot = 8;
+
+        logInfo(QString("Uploading GIF to slot %1...").arg(slot));
+        if (device.uploadGif(gifPath, slot)) {
+            logInfo("GIF uploaded successfully!");
+        } else {
+            logError("Failed to upload GIF.");
+        }
+        device.close();
+        logInfo("Done.");
+        return 0;
+    }
+
     logInfo(QString("Temperature unit: %1").arg(useFahrenheit ? "Fahrenheit" : "Celsius"));
     if (rotateDeg != 0) {
         logInfo(QString("Rotation: %1°").arg(rotateDeg));

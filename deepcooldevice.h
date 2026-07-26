@@ -21,6 +21,10 @@ enum ScreenRotation {
     ROTATION_180 = 2,   // 180°
     ROTATION_270 = 3    // 270° clockwise
 };
+enum ImageMode {
+    IMAGE_MODE_MACHINE_INFO = 0xFF,
+    IMAGE_MODE_IMAGE = 0x00
+};
 
 
 struct SystemData {
@@ -54,10 +58,19 @@ public:
     // High-level DeepCool-specific commands
     bool sendStatusRequest();  // Handshake/init
     bool initMachineInfoMode();  // Try to switch device to Machine Info mode
+    bool initImageMode();  // Try to switch device to Image/GIF mode
     bool setDisplayMode(DisplayMode mode);
     bool updateDisplay(const SystemData &data);
     bool setRotation(ScreenRotation rotation);
     ScreenRotation getRotation() const { return currentRotation; }
+
+    // Image/GIF upload commands
+    bool switchToImageMode();  // Switch device to display uploaded images
+    bool switchToMachineInfoMode();  // Switch device back to machine info mode
+    bool uploadImage(const QString &imagePath, int slot = 0);  // Upload an image file
+    bool uploadGif(const QString &gifPath, int slot = 0);  // Upload an animated GIF
+    bool removeImage(int slot = 0);  // Remove uploaded image from slot
+    bool uploadImageData(const QByteArray &imageData, int slot = 0);  // Upload raw image bytes
 
     // Device verification
     bool verifyDevice();
@@ -90,7 +103,17 @@ private:
     static const quint8 CMD_CONFIG = 0x02;           // Configuration (rotation, etc.)
     static const quint8 CMD_STATUS_REQUEST = 0x10;   // Status/handshake request
 
+    // Image/GIF upload command bytes (from DeepCreative reverse engineering)
+    static const quint8 CMD_IMAGE_MODE = 0x0C;  // Switch to Image mode
+    static const quint8 CMD_IMAGE_UPLOAD = 0x0D;  // Start image data upload (chunked)
+    static const quint8 CMD_IMAGE_COMMIT = 0x0E;  // Commit uploaded image to slot
+    static const quint8 CMD_IMAGE_REMOVE = 0x0F;  // Remove image from slot
+    static const quint8 CMD_IMAGE_REQUEST = 0x11;  // Request image info/status
+
     static const int PACKET_SIZE = 48;  // MYSTIQUE uses 48-byte packets
+    static const int IMAGE_MAX_SLOTS = 9;  // Max 9 images per device
+    static const int IMAGE_MAX_SIZE = 5 * 1024 * 1024;  // 5MB max per image
+    static const int GIF_MAX_SIZE = 25 * 1024 * 1024;  // 25MB max per GIF
 };
 
 #endif // DEEPCOOLDEVICE_H
