@@ -14,9 +14,9 @@
  *   -f, --fahrenheit     Use Fahrenheit instead of Celsius
  *   -I, --upload-image <path> Upload an image file to the device
  *   -G, --upload-gif <path> Upload a GIF file to the device
- *   -s, --slot <slot>    Image slot number (0-8, default: 0)
+ * *   -s, --slot <slot>    Image slot number (0-8, default: 0)
+ *   -r, --rotate <deg>    Screen rotation: 0, 90, 180, 270
  *   -R, --remove-image   Remove an uploaded image from the device
- *   -L, --list-images    List uploaded images on the device
  *   -V, --verbose        Enable verbose output
  *   -D, --daemon         Run as daemon (fork to background)
  *   -h, --help           Show help message
@@ -28,8 +28,7 @@
 #include <QTimer>
 #include <QFile>
 #include <QTextStream>
-#include <QRegularExpression>
-#include <QDir>
+#include <QDateTime>
 #include <QDebug>
 
 #include <csignal>
@@ -37,22 +36,16 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
-#include <fstream>
-#include <sstream>
-#include <vector>
 
 #include "device.h"
 #include "deepcooldevice.h"
+#include "systeminfo.h"
 
 // Global pointers for signal handler cleanup
 static DeepCoolDevice* g_device = nullptr;
 static QCoreApplication* g_app = nullptr;
 static bool g_verbose = false;
 static bool g_running = true;
-
-// Previous CPU stats for usage calculation
-static long long prev_idle = 0;
-static long long prev_total = 0;
 
 void log(const QString& message) {
     if (g_verbose) {
@@ -129,7 +122,9 @@ bool daemonize() {
     }
 
     // Change working directory
-    chdir("/");
+    if (chdir("/") != 0) {
+        return false;
+    }
 
     // Close standard file descriptors
     close(STDIN_FILENO);
@@ -142,246 +137,6 @@ bool daemonize() {
     open("/dev/null", O_WRONLY);
 
     return true;
-}
-
-float getCPUTemperature(bool useFahrenheit) {
-    float celsius = 0.0f;
-
-    // First, try to find coretemp (Intel) or k10temp (AMD) in hwmon
-    // This gives the actual CPU package temperature like 'sensors' command
-    QDir hwmonDir("/sys/class/hwmon");
-    QStringList hwmons = hwmonDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-
-    for (const QString& hwmon : hwmons) {
-        QString namePath = QString("/sys/class/hwmon/%1/name").arg(hwmon);
-        QFile nameFile(namePath);
-        if (nameFile.open(QIODevice::ReadOnly)) {
-            QString name = QTextStream(&nameFile).readAll().trimmed();
-            nameFile.close();
-
-            // Intel CPU: coretemp, AMD CPU: k10temp
-            if (name == "coretemp" || name == "k10temp") {
-                // Try to find the package/Tctl temperature (usually temp1)
-                // Also check for highest core temperature
-                float maxTemp = 0.0f;
-
-                // Check temp1 through temp20 (covers most CPUs)
-                for (int i = 1; i <= 20; i++) {
-                    QString tempPath = QString("/sys/class/hwmon/%1/temp%2_input").arg(hwmon).arg(i);
-                    QFile tempFile(tempPath);
-                    if (tempFile.open(QIODevice::ReadOnly)) {
-                        float temp = QTextStream(&tempFile).readAll().trimmed().toFloat() / 1000.0f;
-                        tempFile.close();
-                        if (temp > maxTemp && temp < 150) {
-                            maxTemp = temp;
-                        }
-                    }
-                }
-
-                if (maxTemp > 0) {
-                    celsius = maxTemp;
-                    break;
-                }
-            }
-        }
-    }
-
-    // Fallback: try thermal zones if hwmon didn't work
-    if (celsius <= 0) {
-        QStringList thermalPaths = {
-            "/sys/class/thermal/thermal_zone0/temp",
-            "/sys/class/thermal/thermal_zone1/temp",
-            "/sys/class/thermal/thermal_zone2/temp"
-        };
-
-        for (const QString& path : thermalPaths) {
-            QFile tempFile(path);
-            if (tempFile.open(QIODevice::ReadOnly)) {
-                QTextStream in(&tempFile);
-                QString temp = in.readAll().trimmed();
-                float tempCelsius = temp.toFloat() / 1000.0f;
-                tempFile.close();
-
-                if (tempCelsius > celsius && tempCelsius < 150) {
-                    celsius = tempCelsius;
-                }
-            }
-        }
-    }
-
-    if (celsius > 0) {
-        if (useFahrenheit) {
-            return celsius * 9.0f / 5.0f + 32.0f;
-        }
-        return celsius;
-    }
-
-    return 0.0f;
-}
-
-float getCPUUsage() {
-    QFile statFile("/proc/stat");
-    if (!statFile.open(QIODevice::ReadOnly)) {
-        return 0.0f;
-    }
-
-    QTextStream in(&statFile);
-    QString line = in.readLine();
-    statFile.close();
-
-    if (!line.startsWith("cpu ")) {
-        return 0.0f;
-    }
-
-    // Parse: cpu  user nice system idle iowait irq softirq steal guest guest_nice
-    QStringList parts = line.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
-    if (parts.size() < 5) {
-        return 0.0f;
-    }
-
-    long long user = parts[1].toLongLong();
-    long long nice = parts[2].toLongLong();
-    long long system = parts[3].toLongLong();
-    long long idle = parts[4].toLongLong();
-    long long iowait = parts.size() > 5 ? parts[5].toLongLong() : 0;
-    long long irq = parts.size() > 6 ? parts[6].toLongLong() : 0;
-    long long softirq = parts.size() > 7 ? parts[7].toLongLong() : 0;
-    long long steal = parts.size() > 8 ? parts[8].toLongLong() : 0;
-
-    long long total_idle = idle + iowait;
-    long long total = user + nice + system + idle + iowait + irq + softirq + steal;
-
-    float usage = 0.0f;
-
-    if (prev_total > 0) {
-        long long diff_idle = total_idle - prev_idle;
-        long long diff_total = total - prev_total;
-
-        if (diff_total > 0) {
-            usage = (1.0f - (float)diff_idle / (float)diff_total) * 100.0f;
-        }
-    }
-
-    prev_idle = total_idle;
-    prev_total = total;
-
-    return usage;
-}
-
-float getGPUTemperature(bool useFahrenheit) {
-    float celsius = 0.0f;
-
-    // Try NVIDIA first (nvidia-smi)
-    QFile nvidiaSmi("/usr/bin/nvidia-smi");
-    if (nvidiaSmi.exists()) {
-        FILE* pipe = popen("nvidia-smi --query-gpu=temperature.gpu --format=csv,noheader,nounits 2>/dev/null", "r");
-        if (pipe) {
-            char buffer[128];
-            if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-                celsius = atof(buffer);
-            }
-            pclose(pipe);
-
-            if (celsius > 0) {
-                if (useFahrenheit) {
-                    return celsius * 9.0f / 5.0f + 32.0f;
-                }
-                return celsius;
-            }
-        }
-    }
-
-    // Try AMD (through hwmon)
-    QDir hwmonDir("/sys/class/hwmon");
-    QStringList hwmons = hwmonDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-
-    for (const QString& hwmon : hwmons) {
-        QString namePath = QString("/sys/class/hwmon/%1/name").arg(hwmon);
-        QFile nameFile(namePath);
-        if (nameFile.open(QIODevice::ReadOnly)) {
-            QString name = QTextStream(&nameFile).readAll().trimmed();
-            nameFile.close();
-
-            if (name == "amdgpu" || name == "radeon") {
-                QString tempPath = QString("/sys/class/hwmon/%1/temp1_input").arg(hwmon);
-                QFile tempFile(tempPath);
-                if (tempFile.open(QIODevice::ReadOnly)) {
-                    celsius = QTextStream(&tempFile).readAll().trimmed().toFloat() / 1000.0f;
-                    tempFile.close();
-
-                    if (celsius > 0) {
-                        if (useFahrenheit) {
-                            return celsius * 9.0f / 5.0f + 32.0f;
-                        }
-                        return celsius;
-                    }
-                }
-            }
-        }
-    }
-
-    // Try Intel GPU
-    QFile intelTemp("/sys/class/drm/card0/device/hwmon/hwmon*/temp1_input");
-    // Fallback: no GPU temperature available
-    return 0.0f;
-}
-
-float getGPUUsage() {
-    // Try NVIDIA
-    QFile nvidiaSmi("/usr/bin/nvidia-smi");
-    if (nvidiaSmi.exists()) {
-        FILE* pipe = popen("nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null", "r");
-        if (pipe) {
-            char buffer[128];
-            if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-                float usage = atof(buffer);
-                pclose(pipe);
-                if (usage >= 0) {
-                    return usage;
-                }
-            }
-            pclose(pipe);
-        }
-    }
-
-    // Try AMD (through /sys)
-    QFile amdUsage("/sys/class/drm/card0/device/gpu_busy_percent");
-    if (amdUsage.open(QIODevice::ReadOnly)) {
-        float usage = QTextStream(&amdUsage).readAll().trimmed().toFloat();
-        amdUsage.close();
-        return usage;
-    }
-
-    return 0.0f;
-}
-
-float getRAMUsage() {
-    QFile meminfoFile("/proc/meminfo");
-    if (!meminfoFile.open(QIODevice::ReadOnly)) {
-        return 0.0f;
-    }
-
-    QTextStream in(&meminfoFile);
-    QString content = in.readAll();
-    meminfoFile.close();
-
-    qint64 memTotal = 0, memAvailable = 0;
-    QStringList lines = content.split('\n');
-    QRegularExpression whitespaceRegex("\\s+");
-
-    for (const QString& line : lines) {
-        if (line.startsWith("MemTotal:")) {
-            memTotal = line.split(whitespaceRegex)[1].toLongLong();
-        } else if (line.startsWith("MemAvailable:")) {
-            memAvailable = line.split(whitespaceRegex)[1].toLongLong();
-        }
-    }
-
-    if (memTotal > 0) {
-        return ((memTotal - memAvailable) / (float)memTotal) * 100.0f;
-    }
-
-    return 0.0f;
 }
 
 void listDevices() {
@@ -490,10 +245,6 @@ int main(int argc, char *argv[])
     QCommandLineOption removeImageOption(QStringList() << "R" << "remove-image",
         "Remove an uploaded image from the device");
     parser.addOption(removeImageOption);
-
-    QCommandLineOption listImagesOption(QStringList() << "L" << "list-images",
-        "List uploaded images on the device");
-    parser.addOption(listImagesOption);
 
     parser.process(app);
 
@@ -622,9 +373,16 @@ int main(int argc, char *argv[])
         if (slot < 0) slot = 0;
         if (slot >= 9) slot = 8;
 
-        logInfo(QString("Uploading image to slot %1...").arg(slot));
+        int rot = static_cast<int>(rotateDeg);
+        logInfo(QString("Uploading image to slot %1 (rotation %2°)...").arg(slot).arg(rot));
         if (device.uploadImage(imagePath, slot)) {
             logInfo("Image uploaded successfully!");
+            logInfo(QString("Displaying image from slot %1...").arg(slot));
+            if (device.displayImage(slot)) {
+                logInfo("Image displayed on screen.");
+            } else {
+                logError("Failed to display image.");
+            }
         } else {
             logError("Failed to upload image.");
         }
@@ -637,9 +395,15 @@ int main(int argc, char *argv[])
         if (slot < 0) slot = 0;
         if (slot >= 9) slot = 8;
 
-        logInfo(QString("Uploading GIF to slot %1...").arg(slot));
+        int rot = static_cast<int>(rotateDeg);
+        logInfo(QString("Uploading GIF to slot %1 (rotation %2°)...").arg(slot).arg(rot));
         if (device.uploadGif(gifPath, slot)) {
             logInfo("GIF uploaded successfully!");
+            if (device.displayImage(slot, true)) {
+                logInfo("GIF displayed on screen.");
+            } else {
+                logError("Failed to display GIF.");
+            }
         } else {
             logError("Failed to upload GIF.");
         }
@@ -659,14 +423,6 @@ int main(int argc, char *argv[])
         } else {
             logError("Failed to remove image.");
         }
-        device.close();
-        logInfo("Done.");
-        return 0;
-    }
-
-    if (parser.isSet(listImagesOption)) {
-        logInfo("Listing uploaded images on device...");
-        device.listImages();
         device.close();
         logInfo("Done.");
         return 0;

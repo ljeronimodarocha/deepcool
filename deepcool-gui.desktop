@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=DeepCool MYSTIQUE Controller
+Comment=Control the DeepCool MYSTIQUE AIO LCD display
+Exec=deepcool-gui
+Icon=deepcool-gui
+Type=Application
+Categories=System;Hardware;
+StartupNotify=false

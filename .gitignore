@@ -4,3 +4,4 @@ CMakeLists.txt.user
 
 devicedetector.cpp
 devicedetector.h
+*.deb

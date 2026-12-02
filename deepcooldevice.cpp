@@ -3,7 +3,11 @@
 #include <QFile>
 #include <QTextStream>
 #include <QFileInfo>
-#include <QCryptographicHash>
+#include <QImage>
+#include <QTransform>
+#include <QPainter>
+#include <QBuffer>
+#include <QImageReader>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -277,41 +281,6 @@ QByteArray DeepCoolDevice::buildPacket(quint8 command, const QByteArray &payload
     return packet;
 }
 
-bool DeepCoolDevice::validateResponse(const QByteArray &response)
-{
-    return !response.isEmpty() && response.size() >= 2;
-}
-
-bool DeepCoolDevice::sendStatusRequest()
-{
-    if (!isOpen()) {
-        return false;
-    }
-
-    QByteArray packet(48, 0);
-    packet[0] = static_cast<char>(0xAA);
-    packet[1] = 0x2E;
-    packet[2] = 0x10;
-    packet[42] = 0x48;
-    packet[43] = 0x49;
-    packet[44] = 0x44;
-    packet[45] = 0x43;
-
-    quint16 checksum = 0;
-    for (int i = 0; i < 46; ++i) {
-        checksum += static_cast<quint8>(packet[i]);
-    }
-    packet[46] = static_cast<char>(checksum & 0xFF);
-    packet[47] = static_cast<char>((checksum >> 8) & 0xFF);
-
-    if (!sendData(packet)) {
-        return false;
-    }
-
-    receiveData(64);
-    return true;
-}
-
 bool DeepCoolDevice::initMachineInfoMode()
 {
     if (!isOpen()) {
@@ -545,7 +514,7 @@ bool DeepCoolDevice::updateDisplay(const SystemData &data)
     } else {
         float ghz = cpuMhz / 1000.0f;
         displayInteger = static_cast<quint8>(ghz);
-        displayDecimal = static_cast<quint16>((ghz - displayInteger) * 100) * 100;
+        displayDecimal = static_cast<quint16>((ghz - displayInteger) * 100);
     }
 
     // Calculate helper bytes
@@ -605,16 +574,7 @@ bool DeepCoolDevice::initImageMode()
         return false;
     }
 
-    if (!sendStatusRequest()) {
-        return false;
-    }
-
-    QByteArray statusResp = receiveData(64);
-    if (statusResp.size() >= 6 && static_cast<quint8>(statusResp[5]) == IMAGE_MODE_IMAGE) {
-        return true;
-    }
-
-    QByteArray packet = buildPacket(CMD_IMAGE_MODE, QByteArray());
+    QByteArray packet = buildPacket(CMD_MODE, QByteArray(1, 2));
 
     if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
         int transferred = 0;
@@ -625,11 +585,13 @@ bool DeepCoolDevice::initImageMode()
             qDebug() << "initImageMode: send failed:" << libusb_error_name(ret);
             return false;
         }
+        qDebug() << "initImageMode: packet sent," << transferred << "bytes transferred";
         usleep(100000);
         QByteArray response(64, 0);
         libusb_bulk_transfer(deviceHandle, 0x81,
             (unsigned char*)response.data(), 64,
             &transferred, 1000);
+        qDebug() << "initImageMode: response:" << response.left(10).toHex();
     } else if (deviceType == DEVICE_TYPE_HID) {
         if (!sendData(packet)) {
             return false;
@@ -639,34 +601,22 @@ bool DeepCoolDevice::initImageMode()
         return false;
     }
 
-    if (!sendStatusRequest()) {
-        return false;
-    }
-    statusResp = receiveData(64);
-    if (statusResp.size() >= 6 && static_cast<quint8>(statusResp[5]) == IMAGE_MODE_IMAGE) {
-        qDebug() << "initImageMode: SUCCESS - device in Image mode";
+    if (isOpen()) {
+        qDebug() << "initImageMode: CMD_MODE(0x03) sent, payload=mode 2 (images)";
         return true;
     }
-
-    qDebug() << "initImageMode: WARNING - device may not have entered Image mode";
-    return true;
-}
-
-bool DeepCoolDevice::switchToImageMode()
-{
-    return initImageMode();
-}
-
-bool DeepCoolDevice::switchToMachineInfoMode()
-{
-    return initMachineInfoMode();
+    return false;
 }
 
 bool DeepCoolDevice::removeImage(int slot)
 {
+    if (!isOpen()) return false;
+    if (slot < 0 || slot >= IMAGE_MAX_SLOTS) return false;
+
     QByteArray payload;
+    payload.append(static_cast<char>(0x00));  // type 0 = still
     payload.append(static_cast<char>(slot & 0xFF));
-    QByteArray packet = buildPacket(CMD_IMAGE_REMOVE, payload);
+    QByteArray packet = buildPacket(CMD_DELETE_SLOT, payload);
 
     if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
         int transferred = 0;
@@ -683,9 +633,7 @@ bool DeepCoolDevice::removeImage(int slot)
             (unsigned char*)response.data(), 64,
             &transferred, 1000);
     } else if (deviceType == DEVICE_TYPE_HID) {
-        if (!sendData(packet)) {
-            return false;
-        }
+        if (!sendData(packet)) return false;
         receiveData(64);
     } else {
         return false;
@@ -695,59 +643,12 @@ bool DeepCoolDevice::removeImage(int slot)
     return true;
 }
 
-bool DeepCoolDevice::listImages()
-{
-    if (!isOpen()) {
-        return false;
-    }
-
-    initImageMode();
-
-    for (int slot = 0; slot < IMAGE_MAX_SLOTS; ++slot) {
-        QByteArray payload;
-        payload.append(static_cast<char>(0x04));  // query flag
-        payload.append(static_cast<char>(slot & 0xFF));
-
-        QByteArray packet = buildPacket(CMD_IMAGE_REQUEST, payload);
-
-        if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
-            int transferred = 0;
-            int ret = libusb_bulk_transfer(deviceHandle, 0x01,
-                (unsigned char*)packet.data(), packet.size(),
-                &transferred, 1000);
-            if (ret < 0) {
-                continue;
-            }
-            usleep(50000);
-            QByteArray response(64, 0);
-            libusb_bulk_transfer(deviceHandle, 0x81,
-                (unsigned char*)response.data(), 64,
-                &transferred, 1000);
-
-            if (response.size() >= 6 && static_cast<quint8>(response[5]) != 0x00) {
-                // Slot has data - parse size from response
-                // Byte 3-6 may contain file size info (depends on device firmware)
-                qDebug() << QString("Slot %1: occupied").arg(slot);
-            } else {
-                qDebug() << QString("Slot %1: empty").arg(slot);
-            }
-        } else if (deviceType == DEVICE_TYPE_HID) {
-            if (!sendData(packet)) {
-                continue;
-            }
-            QByteArray response = receiveData(64);
-            if (!response.isEmpty()) {
-                qDebug() << QString("Slot %1: queried").arg(slot);
-            }
-        }
-    }
-
-    return true;
-}
-
 bool DeepCoolDevice::uploadImageData(const QByteArray &imageData, int slot)
 {
+    qDebug() << "uploadImageData: starting upload with" << imageData.size() << "bytes to slot" << slot;
+
     if (!isOpen()) {
+        qDebug() << "uploadImageData: device not open";
         return false;
     }
 
@@ -755,187 +656,429 @@ bool DeepCoolDevice::uploadImageData(const QByteArray &imageData, int slot)
         qDebug() << "uploadImageData: empty data";
         return false;
     }
-
     if (imageData.size() > IMAGE_MAX_SIZE) {
         qDebug() << "uploadImageData: image too large:" << imageData.size()
                  << "max:" << IMAGE_MAX_SIZE;
         return false;
     }
-
     if (slot < 0 || slot >= IMAGE_MAX_SLOTS) {
         qDebug() << "uploadImageData: invalid slot:" << slot;
         return false;
     }
 
-    initImageMode();
+    // Not a JPEG?
+    if (imageData.size() < 2 || static_cast<quint8>(imageData[0]) != 0xFF || static_cast<quint8>(imageData[1]) != 0xD8) {
+        qDebug() << "uploadImageData: data is not a JPEG (expected \xFF\xD8 start)";
+        return false;
+    }
 
-    QByteArray initPayload;
-    initPayload.append(static_cast<char>(0x01));
-    initPayload.append(static_cast<char>(slot & 0xFF));
-    initPayload.append(static_cast<char>((imageData.size() >> 0) & 0xFF));
-    initPayload.append(static_cast<char>((imageData.size() >> 8) & 0xFF));
-    initPayload.append(static_cast<char>((imageData.size() >> 16) & 0xFF));
-    initPayload.append(static_cast<char>((imageData.size() >> 24) & 0xFF));
+    if (!initImageMode()) {
+        qDebug() << "uploadImageData: FAILED to enter Image mode, aborting upload";
+        return false;
+    }
 
-    QByteArray initPacket = buildPacket(CMD_IMAGE_UPLOAD, initPayload);
+    // file_id: 32-char ASCII id derived from slot (re-using id overwrites in place)
+    const char kIdPrefix[32] = "DeepCool-Image";
+    QByteArray fileId;
+    fileId.resize(32);
+    QString idStr = QString::fromUtf8(kIdPrefix, 32);
+    idStr = idStr.left(16) + QString::number(slot);  // e.g. "DeepCool-Image0"
+    idStr = idStr.left(32);
+    while (idStr.size() < 32) idStr += QChar(0x00);
+    fileId = idStr.toUtf8();
+    fileId.resize(32);
 
+    // sum16 of the JPEG payload (matches deephack upload_header)
+    quint32 sum16Data = 0;
+    for (int i = 0; i < imageData.size(); ++i) sum16Data += static_cast<quint8>(imageData[i]);
+    sum16Data &= 0xFFFF;
+
+    // 64-byte DCLd header
+    QByteArray header(64, 0);
+    header[0] = 'D'; header[1] = 'C'; header[2] = 'L'; header[3] = 'd';
+    header[4] = 1;  // file type: 1 = still
+    header[5] = static_cast<char>(imageData.size() & 0xFF);
+    header[6] = static_cast<char>((imageData.size() >> 8) & 0xFF);
+    header[7] = static_cast<char>((imageData.size() >> 16) & 0xFF);
+    header[8] = static_cast<char>((imageData.size() >> 24) & 0xFF);
+    header[9] = static_cast<char>(sum16Data & 0xFF);
+    header[10] = static_cast<char>((sum16Data >> 8) & 0xFF);
+    // third u32 = 0 (frame fields are zero for stills)
+    header[11] = 0; header[12] = 0;
+    header[13] = 0; header[14] = 0; header[15] = 0; header[16] = 0;  // frame_count=0, duration=0, index=0
+    // 32-char id at offset 20
+    for (int i = 0; i < 32; ++i) header[20 + i] = fileId[i];
+    // checksum of header[:62] at offset 62
+    quint16 headerSum = 0;
+    for (int i = 0; i < 62; ++i) headerSum += static_cast<quint8>(header[i]);
+    headerSum &= 0xFFFF;
+    header[62] = static_cast<char>(headerSum & 0xFF);
+    header[63] = static_cast<char>((headerSum >> 8) & 0xFF);
+
+    // 1. 0x0F start download
+    QByteArray startPacket = buildPacket(CMD_START_DOWNLOAD, QByteArray());
     if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
         int transferred = 0;
         int ret = libusb_bulk_transfer(deviceHandle, 0x01,
-            (unsigned char*)initPacket.data(), initPacket.size(),
+            (unsigned char*)startPacket.data(), startPacket.size(),
             &transferred, 1000);
-        if (ret < 0) {
-            qDebug() << "uploadImageData: init failed:" << libusb_error_name(ret);
+        if (ret < 0 || transferred != startPacket.size()) {
+            qDebug() << "uploadImageData: start send failed:" << libusb_error_name(ret);
             return false;
         }
         usleep(50000);
-        QByteArray response(64, 0);
+        QByteArray reply(64, 0);
+        int replyBytes = 0;
         libusb_bulk_transfer(deviceHandle, 0x81,
-            (unsigned char*)response.data(), 64,
-            &transferred, 1000);
-        qDebug() << "uploadImageData: init response:" << response.left(10).toHex();
+            (unsigned char*)reply.data(), 64,
+            &replyBytes, 1000);
+        qDebug() << "uploadImageData: start reply:" << reply.left(10).toHex();
     } else if (deviceType == DEVICE_TYPE_HID) {
-        if (!sendData(initPacket)) {
-            return false;
-        }
+        if (!sendData(startPacket)) return false;
         receiveData(64);
     } else {
         return false;
     }
 
-    int chunkSize = 44;
-    int totalSent = 0;
-    int chunkIndex = 0;
-
-    while (totalSent < imageData.size()) {
-        int remaining = imageData.size() - totalSent;
-        int thisChunk = qMin(remaining, chunkSize);
-
-        QByteArray chunkPayload;
-        chunkPayload.append(static_cast<char>(0x02));
-        chunkPayload.append(static_cast<char>(chunkIndex & 0xFF));
-        chunkPayload.append(imageData.mid(totalSent, thisChunk));
-
-        while (chunkPayload.size() < 39) {
-            chunkPayload.append(static_cast<char>(0x00));
-        }
-
-        QByteArray chunkPacket = buildPacket(CMD_IMAGE_UPLOAD, chunkPayload);
-
-        if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
-            int transferred = 0;
-            int ret = libusb_bulk_transfer(deviceHandle, 0x01,
-                (unsigned char*)chunkPacket.data(), chunkPacket.size(),
-                &transferred, 1000);
-            if (ret < 0) {
-                qDebug() << "uploadImageData: chunk" << chunkIndex << "failed:"
-                         << libusb_error_name(ret);
-                return false;
-            }
-            usleep(10000);
-        } else if (deviceType == DEVICE_TYPE_HID) {
-            if (!sendData(chunkPacket)) {
-                return false;
-            }
-            receiveData(64);
-        }
-
-        totalSent += thisChunk;
-        chunkIndex++;
-
-        if (chunkIndex % 20 == 0) {
-            qDebug() << "uploadImageData: progress"
-                     << (totalSent * 100 / imageData.size()) << "%";
-        }
-    }
-
-    QByteArray commitPayload;
-    commitPayload.append(static_cast<char>(0x03));
-    commitPayload.append(static_cast<char>(slot & 0xFF));
-
-    QByteArray commitPacket = buildPacket(CMD_IMAGE_COMMIT, commitPayload);
-
+    // 2. send the 64-byte header
     if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
         int transferred = 0;
         int ret = libusb_bulk_transfer(deviceHandle, 0x01,
-            (unsigned char*)commitPacket.data(), commitPacket.size(),
+            (unsigned char*)header.data(), header.size(),
             &transferred, 1000);
-        if (ret < 0) {
-            qDebug() << "uploadImageData: commit failed:" << libusb_error_name(ret);
+        if (ret < 0 || transferred != header.size()) {
+            qDebug() << "uploadImageData: header send failed:" << libusb_error_name(ret);
             return false;
         }
-        usleep(100000);
-        QByteArray response(64, 0);
-        libusb_bulk_transfer(deviceHandle, 0x81,
-            (unsigned char*)response.data(), 64,
-            &transferred, 1000);
-        qDebug() << "uploadImageData: commit response:" << response.left(10).toHex();
+        usleep(10000);
     } else if (deviceType == DEVICE_TYPE_HID) {
-        if (!sendData(commitPacket)) {
-            return false;
-        }
-        receiveData(64);
+        if (!sendData(header)) return false;
     } else {
         return false;
     }
 
-    qDebug() << "uploadImageData: uploaded" << imageData.size() << "bytes to slot" << slot
-             << "(chunked into" << chunkIndex << "packets)";
+    // 3. send JPEG in 64-byte packets
+    int sent = 0;
+    while (sent < imageData.size()) {
+        int thisChunk = qMin(64, imageData.size() - sent);
+        QByteArray chunk = imageData.mid(sent, thisChunk);
+        if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+            int transferred = 0;
+            int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+                (unsigned char*)chunk.data(), chunk.size(),
+                &transferred, 1000);
+            if (ret < 0 || transferred != chunk.size()) {
+                qDebug() << "uploadImageData: chunk" << (sent / 64) << "failed:"
+                         << libusb_error_name(ret);
+                return false;
+            }
+        } else if (deviceType == DEVICE_TYPE_HID) {
+            if (!sendData(chunk)) return false;
+        } else {
+            return false;
+        }
+        sent += thisChunk;
+        if (sent % (64 * 50) == 0) {
+            qDebug() << "uploadImageData: progress" << (sent * 100 / imageData.size()) << "%";
+        }
+    }
+
+    // 4. "dcldfinish" zero-padded to 55 bytes (no reply)
+    QByteArray finish(55, 0);
+    QByteArray marker = QByteArray("dcldfinish");
+    finish.replace(0, marker.size(), marker);
+    if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+        int transferred = 0;
+        int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+            (unsigned char*)finish.data(), finish.size(),
+            &transferred, 1000);
+        if (ret < 0 || transferred != finish.size()) {
+            qDebug() << "uploadImageData: dcldfinish send failed:" << libusb_error_name(ret);
+            return false;
+        }
+    } else if (deviceType == DEVICE_TYPE_HID) {
+        if (!sendData(finish)) return false;
+    } else {
+        return false;
+    }
+
+    qDebug() << "uploadImageData: sent" << imageData.size() << "bytes to slot" << slot
+             << "; waiting for flash write";
+    usleep(1000000);  // device writes to flash
     return true;
+}
+
+QByteArray DeepCoolDevice::encodeImageToJpeg(const QImage &img) const
+{
+    // Rotate locally (the stock firmware cannot rotate the screen; the 0x02
+    // screenRotate byte shows no effect).
+    QImage rotated = img;
+    if (currentRotation != ROTATION_0) {
+        rotated = img.transformed(QTransform().rotate(currentRotation * 90), Qt::SmoothTransformation);
+    }
+
+    // Scale to LCD (480x640 portrait), keeping aspect ratio, centered on a black canvas
+    QImage scaled = rotated.scaled(JPEG_WIDTH, JPEG_HEIGHT, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QImage canvas(JPEG_WIDTH, JPEG_HEIGHT, QImage::Format_RGB32);
+    canvas.fill(QColor(0, 0, 0));
+    QPainter painter(&canvas);
+    int startX = (JPEG_WIDTH - scaled.width()) / 2;
+    int startY = (JPEG_HEIGHT - scaled.height()) / 2;
+    painter.drawImage(startX, startY, scaled);
+    painter.end();
+
+    // Encode baseline JPEG via Qt (4:2:0 by default)
+    QBuffer buffer;
+    canvas.save(&buffer, "JPEG", 92);
+    return buffer.data();
 }
 
 bool DeepCoolDevice::uploadImage(const QString &imagePath, int slot)
 {
+    qDebug() << "uploadImage: loading image from:" << imagePath;
+
     QFileInfo fileInfo(imagePath);
     if (!fileInfo.exists()) {
         qDebug() << "uploadImage: file not found:" << imagePath;
         return false;
     }
 
-    if (fileInfo.size() > IMAGE_MAX_SIZE) {
-        qDebug() << "uploadImage: file too large:" << fileInfo.size()
-                 << "max:" << IMAGE_MAX_SIZE;
+    QImage img;
+    if (!img.load(imagePath)) {
+        qDebug() << "uploadImage: failed to load image file";
         return false;
     }
 
-    QFile file(imagePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        qDebug() << "uploadImage: cannot open file:" << imagePath;
+    QByteArray jpeg = encodeImageToJpeg(img);
+    if (jpeg.isEmpty() || jpeg.size() < 2 || static_cast<quint8>(jpeg[0]) != 0xFF) {
+        qDebug() << "uploadImage: JPEG encoding failed";
         return false;
     }
 
-    QByteArray imageData = file.readAll();
-    file.close();
-
-    return uploadImageData(imageData, slot);
+    qDebug() << "uploadImage: encoded JPEG" << jpeg.size() << "bytes";
+    return uploadImageData(jpeg, slot);
 }
 
 bool DeepCoolDevice::uploadGif(const QString &gifPath, int slot)
 {
+    qDebug() << "uploadGif: loading GIF from:" << gifPath;
+
     QFileInfo fileInfo(gifPath);
     if (!fileInfo.exists()) {
         qDebug() << "uploadGif: file not found:" << gifPath;
         return false;
     }
 
-    if (fileInfo.size() > GIF_MAX_SIZE) {
-        qDebug() << "uploadGif: file too large:" << fileInfo.size()
-                 << "max:" << GIF_MAX_SIZE;
+    QImageReader reader(gifPath);
+    if (!reader.canRead()) {
+        qDebug() << "uploadGif: cannot read GIF file:" << gifPath;
         return false;
     }
 
-    qDebug() << "uploadGif: GIF upload requires frame-by-frame decomposition";
-    qDebug() << "uploadGif: GIF file size:" << fileInfo.size() << "bytes";
-    qDebug() << "uploadGif: TODO - implement GIF frame extraction and multi-frame upload";
-
-    QFile file(gifPath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        qDebug() << "uploadGif: cannot open file:" << gifPath;
+    int frameCount = reader.imageCount();
+    if (frameCount == 0) {
+        qDebug() << "uploadGif: no frames in GIF";
         return false;
     }
 
-    QByteArray gifData = file.readAll();
-    file.close();
+    if (!initImageMode()) {
+        qDebug() << "uploadGif: FAILED to enter Image mode, aborting upload";
+        return false;
+    }
 
-    return uploadImageData(gifData, slot);
+    qDebug() << "uploadGif: GIF has" << frameCount << "frames";
+
+    // Approximate each frame duration as 100ms (total clamped to u16)
+    int totalMs = frameCount * 100;
+    if (totalMs > 0xFFFF) totalMs = 0xFFFF; // clamp to u16
+    qDebug() << "uploadGif: total duration" << totalMs << "ms";
+
+    // file_id (32 chars)
+    const char kIdPrefix[32] = "DeepCool-Anim";
+    QByteArray fileId;
+    fileId.resize(32);
+    QString idStr = QString::fromUtf8(kIdPrefix, 32);
+    idStr = idStr.left(16) + QString::number(slot);
+    idStr = idStr.left(32);
+    while (idStr.size() < 32) idStr += QChar(0x00);
+    fileId = idStr.toUtf8();
+
+    // 1. 0x0F start download (acked)
+    QByteArray startPacket = buildPacket(CMD_START_DOWNLOAD, QByteArray());
+    if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+        int transferred = 0;
+        int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+            (unsigned char*)startPacket.data(), startPacket.size(),
+            &transferred, 1000);
+        if (ret < 0 || transferred != startPacket.size()) {
+            qDebug() << "uploadGif: start send failed:" << libusb_error_name(ret);
+            return false;
+        }
+        usleep(50000);
+        QByteArray reply(64, 0);
+        int replyBytes = 0;
+        libusb_bulk_transfer(deviceHandle, 0x81,
+            (unsigned char*)reply.data(), 64, &replyBytes, 1000);
+    } else if (deviceType == DEVICE_TYPE_HID) {
+        if (!sendData(startPacket)) return false;
+        receiveData(64);
+    } else {
+        return false;
+    }
+
+    // 2. per-frame header + JPEG, then dcldfinish
+    for (int i = 0; i < frameCount; ++i) {
+        QImage frame = reader.read();
+        if (frame.isNull()) {
+            qDebug() << "uploadGif: frame" << i << "is null, skipping";
+            continue;
+        }
+
+        QByteArray jpeg = encodeImageToJpeg(frame);
+        if (jpeg.isEmpty() || jpeg.size() < 2 || static_cast<quint8>(jpeg[0]) != 0xFF) {
+            qDebug() << "uploadGif: frame" << i << " JPEG encoding failed, skipping";
+            continue;
+        }
+        if (jpeg.size() > IMAGE_MAX_SIZE) {
+            qDebug() << "uploadGif: frame" << i << " too large, skipping";
+            continue;
+        }
+
+        quint32 sum16Data = 0;
+        for (int j = 0; j < jpeg.size(); ++j) sum16Data += static_cast<quint8>(jpeg[j]);
+        sum16Data &= 0xFFFF;
+
+        // 64-byte DCLd header, file type 2 (animation)
+        QByteArray header(64, 0);
+        header[0] = 'D'; header[1] = 'C'; header[2] = 'L'; header[3] = 'd';
+        header[4] = 2;  // animation
+        header[5] = static_cast<char>(jpeg.size() & 0xFF);
+        header[6] = static_cast<char>((jpeg.size() >> 8) & 0xFF);
+        header[7] = static_cast<char>((jpeg.size() >> 16) & 0xFF);
+        header[8] = static_cast<char>((jpeg.size() >> 24) & 0xFF);
+        header[9] = static_cast<char>(sum16Data & 0xFF);
+        header[10] = static_cast<char>((sum16Data >> 8) & 0xFF);
+        header[11] = 0; header[12] = 0;
+        // frame fields at offset 13: frame_count u16, duration_ms u16, frame_index u16
+        header[13] = static_cast<char>(frameCount & 0xFF);
+        header[14] = static_cast<char>((frameCount >> 8) & 0xFF);
+        header[15] = static_cast<char>(totalMs & 0xFF);
+        header[16] = static_cast<char>((totalMs >> 8) & 0xFF);
+        header[17] = static_cast<char>(i & 0xFF);
+        header[18] = static_cast<char>((i >> 8) & 0xFF);
+        for (int j = 0; j < 32; ++j) header[20 + j] = fileId[j];
+        quint16 headerSum = 0;
+        for (int j = 0; j < 62; ++j) headerSum += static_cast<quint8>(header[j]);
+        headerSum &= 0xFFFF;
+        header[62] = static_cast<char>(headerSum & 0xFF);
+        header[63] = static_cast<char>((headerSum >> 8) & 0xFF);
+
+        // send header
+        if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+            int transferred = 0;
+            int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+                (unsigned char*)header.data(), header.size(),
+                &transferred, 1000);
+            if (ret < 0 || transferred != header.size()) {
+                qDebug() << "uploadGif: header send failed:" << libusb_error_name(ret);
+                return false;
+            }
+        } else if (deviceType == DEVICE_TYPE_HID) {
+            if (!sendData(header)) return false;
+        } else {
+            return false;
+        }
+
+        // send JPEG in 64-byte packets
+        int sent = 0;
+        while (sent < jpeg.size()) {
+            int thisChunk = qMin(64, jpeg.size() - sent);
+            QByteArray chunk = jpeg.mid(sent, thisChunk);
+            if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+                int transferred = 0;
+                int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+                    (unsigned char*)chunk.data(), chunk.size(),
+                    &transferred, 1000);
+                if (ret < 0 || transferred != chunk.size()) {
+                    qDebug() << "uploadGif: chunk" << (sent / 64) << "failed:"
+                             << libusb_error_name(ret);
+                    return false;
+                }
+            } else if (deviceType == DEVICE_TYPE_HID) {
+                if (!sendData(chunk)) return false;
+            } else {
+                return false;
+            }
+            sent += thisChunk;
+        }
+    }
+
+    // 3. dcldfinish marker
+    QByteArray finish(55, 0);
+    QByteArray marker = QByteArray("dcldfinish");
+    finish.replace(0, marker.size(), marker);
+    if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+        int transferred = 0;
+        int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+            (unsigned char*)finish.data(), finish.size(),
+            &transferred, 1000);
+        if (ret < 0 || transferred != finish.size()) {
+            qDebug() << "uploadGif: dcldfinish send failed:" << libusb_error_name(ret);
+            return false;
+        }
+    } else if (deviceType == DEVICE_TYPE_HID) {
+        if (!sendData(finish)) return false;
+    } else {
+        return false;
+    }
+
+    qDebug() << "uploadGif: sent" << frameCount << "frames";
+    usleep(1000000);
+    return true;
+}
+
+bool DeepCoolDevice::displayImage(int slot, bool gif)
+{
+    if (!isOpen()) {
+        qDebug() << "displayImage: device not open";
+        return false;
+    }
+
+    if (slot < 0 || slot >= IMAGE_MAX_SLOTS) {
+        qDebug() << "displayImage: invalid slot:" << slot;
+        return false;
+    }
+
+    qDebug() << "displayImage: showing slot" << slot;
+
+    QByteArray payload;
+    payload.append(static_cast<char>(gif ? 0x01 : 0x00));  // type 1 = gif, 0 = still
+    payload.append(static_cast<char>(slot & 0xFF));
+    QByteArray packet = buildPacket(CMD_SHOW_SLOT, payload);
+
+    if (deviceType == DEVICE_TYPE_USB_VENDOR && deviceHandle) {
+        int transferred = 0;
+        int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+            (unsigned char*)packet.data(), packet.size(),
+            &transferred, 1000);
+        if (ret < 0 || transferred != packet.size()) {
+            qDebug() << "displayImage: send failed:" << libusb_error_name(ret);
+            return false;
+        }
+        usleep(100000);
+        QByteArray response(64, 0);
+        libusb_bulk_transfer(deviceHandle, 0x81,
+            (unsigned char*)response.data(), 64, &transferred, 1000);
+        qDebug() << "displayImage: show response:" << response.left(10).toHex();
+    } else if (deviceType == DEVICE_TYPE_HID) {
+        if (!sendData(packet)) return false;
+        QByteArray response = receiveData(64);
+        qDebug() << "displayImage: show response:" << response.left(10).toHex();
+    } else {
+        qDebug() << "displayImage: unknown device type";
+        return false;
+    }
+
+    qDebug() << "displayImage: slot" << slot << "shown";
+    return true;
 }

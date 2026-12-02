@@ -3,80 +3,86 @@
 
 #include <QMainWindow>
 #include <QTimer>
-#include <QLabel>
-#include <QComboBox>
-#include <QPushButton>
-#include <QSpinBox>
-#include <QCheckBox>
-#include "device.h"
-
-// Forward declaration for HID device handling
-class DeepCoolDevice;
+#include "deepcooldevice.h"
 
 QT_BEGIN_NAMESPACE
-namespace Ui { class MainWindow; }
+class QLabel;
+class QComboBox;
+class QCheckBox;
+class QPushButton;
+class QSpinBox;
+class QTextEdit;
+class QGroupBox;
 QT_END_NAMESPACE
 
+/**
+ * DeepCool Digital - GUI Version
+ *
+ * A native Linux Qt GUI that controls the DeepCool MYSTIQUE AIO cooler's LCD
+ * display. Reuses the reverse-engineered USB protocol implementation from
+ * deepcooldevice.cpp.
+ */
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
 
 public:
-    MainWindow(QWidget *parent = nullptr);
-    ~MainWindow();
+    explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
 private slots:
-    void detectDevices();
-    void connectToDevice();
-    void disconnectFromDevice();
-    void startMonitoring();
-    void stopMonitoring();
-    void updateSystemInfo();
-    void changeDisplayMode();
-    void changeRotation();
-    void updateRefreshRate();
-    void toggleFahrenheit(bool checked);
-    void toggleAlarm(bool checked);
+    void onConnect();
+    void onRefresh();               // force a single stats refresh
+
+    void onUploadImage();
+    void onUploadGif();
+    void onRemoveImage();
+
+    void log(const QString &message);
 
 private:
-    void setupUI();
-    void updateStatusBar(const QString &message);
+    bool connectToDevice();
+    void disconnectDevice();
+    void populateModeCombo();
+    void populateRotationCombo(QComboBox *combo);
+    int populateDeviceCombo();
+    void buildUi();
+    void updateStats();              // read telemetry + push to device
+    void applyMode();
+    void applyRotation();
 
-    // UI Components
-    QComboBox *deviceComboBox;
-    QPushButton *connectButton;
-    QPushButton *disconnectButton;
-    QPushButton *refreshButton;
-    QPushButton *startMonitorButton;
-    QPushButton *stopMonitorButton;
+    DeepCoolDevice m_device;
+    QTimer m_updateTimer;
+    bool m_connected = false;
+    bool m_autoUpdate = true;
 
-    QComboBox *displayModeCombo;
-    QComboBox *rotationCombo;
-    QSpinBox *updateIntervalSpinBox;
-    QCheckBox *fahrenheitCheckBox;
-    QCheckBox *alarmCheckBox;
+    // Device panel
+    QLabel *m_statusLabel = nullptr;
+    QComboBox *m_deviceCombo = nullptr;
+    QPushButton *m_connectBtn = nullptr;
+    QPushButton *m_refreshBtn = nullptr;
 
-    // Info display labels
-    QLabel *cpuTempLabel;
-    QLabel *cpuUsageLabel;
-    QLabel *gpuTempLabel;
-    QLabel *gpuUsageLabel;
-    QLabel *ramUsageLabel;
-    QLabel *connectionStatusLabel;
+    // Live stats
+    QLabel *m_cpuTemp = nullptr;
+    QLabel *m_cpuUsage = nullptr;
+    QLabel *m_gpuTemp = nullptr;
+    QLabel *m_gpuUsage = nullptr;
+    QLabel *m_ramUsage = nullptr;
+    QLabel *m_cpuName = nullptr;
 
-    // Backend
-    QVector<DeviceInfo> devices;
-    DeepCoolDevice *device;
-    QTimer *updateTimer;
-    bool isConnected;
-    bool isMonitoring;
+    // Controls
+    QComboBox *m_modeCombo = nullptr;
+    QComboBox *m_rotationCombo = nullptr;
+    QComboBox *m_mediaRotationCombo = nullptr;
+    QCheckBox *m_fahrenheitBox = nullptr;
+    QSpinBox *m_slotSpin = nullptr;
 
-    // System monitoring
-    float getCPUTemperature();
-    float getCPUUsage();
-    float getGPUTemperature();
-    float getGPUUsage();
-    float getRAMUsage();
+    // Media
+    QPushButton *m_uploadImageBtn = nullptr;
+    QPushButton *m_uploadGifBtn = nullptr;
+    QPushButton *m_removeImageBtn = nullptr;
+
+    QTextEdit *m_logView = nullptr;
 };
 
 #endif // MAINWINDOW_H

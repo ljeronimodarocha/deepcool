@@ -3,6 +3,7 @@
 
 #include <QString>
 #include <QByteArray>
+#include <QImage>
 #include <libusb-1.0/libusb.h>
 #include <linux/hidraw.h>
 #include <sys/ioctl.h>
@@ -56,22 +57,18 @@ public:
     QString getDeviceInfo() const override;
 
     // High-level DeepCool-specific commands
-    bool sendStatusRequest();  // Handshake/init
     bool initMachineInfoMode();  // Try to switch device to Machine Info mode
     bool initImageMode();  // Try to switch device to Image/GIF mode
     bool setDisplayMode(DisplayMode mode);
     bool updateDisplay(const SystemData &data);
     bool setRotation(ScreenRotation rotation);
-    ScreenRotation getRotation() const { return currentRotation; }
 
     // Image/GIF upload commands
-    bool switchToImageMode();  // Switch device to display uploaded images
-    bool switchToMachineInfoMode();  // Switch device back to machine info mode
     bool uploadImage(const QString &imagePath, int slot = 0);  // Upload an image file
     bool uploadGif(const QString &gifPath, int slot = 0);  // Upload an animated GIF
     bool removeImage(int slot = 0);  // Remove uploaded image from slot
     bool uploadImageData(const QByteArray &imageData, int slot = 0);  // Upload raw image bytes
-    bool listImages();  // List uploaded images in all slots
+    bool displayImage(int slot, bool gif=false);  // Display image from slot on screen
 
     // Device verification
     bool verifyDevice();
@@ -97,24 +94,25 @@ private:
 
     // Protocol helpers
     QByteArray buildPacket(quint8 command, const QByteArray &payload);
-    bool validateResponse(const QByteArray &response);
+    QByteArray encodeImageToJpeg(const QImage &img) const;  // rotate + fit 480x640 + baseline JPEG
 
     // Command bytes (reverse-engineered from USB capture)
     static const quint8 CMD_UPDATE_DISPLAY = 0x01;  // Send display data
     static const quint8 CMD_CONFIG = 0x02;           // Configuration (rotation, etc.)
     static const quint8 CMD_STATUS_REQUEST = 0x10;   // Status/handshake request
 
-    // Image/GIF upload command bytes (from DeepCreative reverse engineering)
-    static const quint8 CMD_IMAGE_MODE = 0x0C;  // Switch to Image mode
-    static const quint8 CMD_IMAGE_UPLOAD = 0x0D;  // Start image data upload (chunked)
-    static const quint8 CMD_IMAGE_COMMIT = 0x0E;  // Commit uploaded image to slot
-    static const quint8 CMD_IMAGE_REMOVE = 0x0F;  // Remove image from slot
-    static const quint8 CMD_IMAGE_REQUEST = 0x11;  // Request image info/status
+    // Real MYSTIQUE wire commands (deephack, reverse-engineered from the official app)
+    static const quint8 CMD_MODE = 0x03;              // Display mode (1 dashboard, 2 images, 3 recorder)
+    static const quint8 CMD_SHOW_SLOT = 0x08;         // Show stored slot (type 0=jpg, 1=gif)
+    static const quint8 CMD_DELETE_SLOT = 0x09;       // Delete stored slot (type 0=jpg, 1=gif)
+    static const quint8 CMD_START_DOWNLOAD = 0x0F;    // Begin an image upload
+    static const quint8 CMD_ROTATE_QUERY = 0x10;      // Rotation/info query
 
-    static const int PACKET_SIZE = 48;  // MYSTIQUE uses 48-byte packets
-    static const int IMAGE_MAX_SLOTS = 9;  // Max 9 images per device
-    static const int IMAGE_MAX_SIZE = 5 * 1024 * 1024;  // 5MB max per image
-    static const int GIF_MAX_SIZE = 25 * 1024 * 1024;  // 25MB max per GIF
+    static const int PACKET_SIZE = 48;  // MYSTIQUE command frames are 48 bytes
+    static const int IMAGE_MAX_SLOTS = 9;  // 9 stills + 9 animations, addressed by 32-char file id
+    static const int IMAGE_MAX_SIZE = 2 * 1024 * 1024;  // 2 MiB max per image (upload heap)
+    static const int JPEG_WIDTH = 480;                  // LCD is portrait, 480x640
+    static const int JPEG_HEIGHT = 640;
 };
 
 #endif // DEEPCOOLDEVICE_H

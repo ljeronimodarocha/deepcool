@@ -4,7 +4,7 @@ After=multi-user.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/deepcool-cli --mode cpu --interval 1000
+ExecStart=/usr/bin/deepcool-cli --mode cpu --interval 1000
 Restart=on-failure
 RestartSec=5
 
