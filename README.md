@@ -65,7 +65,7 @@ sudo ./build/bin/deepcool-cli --mode cpu --interval 1000
 
 ### Upload an Image
 ```bash
-# Upload an image to slot 0 (max 5MB, supports BMP/JPG/PNG)
+# Upload an image to slot 0 (max 2 MiB, supports BMP/JPG/PNG)
 sudo ./build/bin/deepcool-cli -I /path/to/image.jpg --slot 0
 
 # Upload to a specific slot (0-8)
@@ -74,7 +74,7 @@ sudo ./build/bin/deepcool-cli --upload-image /home/user/photo.png -s 2
 
 ### Upload a GIF
 ```bash
-# Upload a GIF to slot 1 (max 25MB)
+# Upload a GIF to slot 1 (max 2 MiB per frame)
 sudo ./build/bin/deepcool-cli -G /path/to/animation.gif --slot 1
 
 # Short form
@@ -84,14 +84,14 @@ sudo ./build/bin/deepcool-cli --upload-gif /home/user/anim.gif -s 1
 ### Image Management Commands
 
 ```bash
-# List uploaded images on the device
-sudo deepcool-cli --list-images
-
-# Upload an image to slot 0 (max 5MB)
+# Upload an image to slot 0 (max 2 MiB, supports BMP/JPG/PNG)
 sudo deepcool-cli -I /path/to/image.jpg --slot 0
 
-# Upload a GIF to slot 1 (max 25MB)
+# Upload a GIF to slot 1 (max 2 MiB per frame)
 sudo deepcool-cli -G /path/to/anim.gif -s 1
+
+# Rotation (applied locally before encoding, and via the 0x02 packet)
+sudo deepcool-cli -I /path/to/image.jpg --rotate 90
 
 # Remove an image from slot 0
 sudo deepcool-cli -R -s 0
@@ -110,7 +110,7 @@ sudo deepcool-cli -R -s 0
 | `-G, --upload-gif <path>` | Upload a GIF file to the device |
 | `-s, --slot <slot>` | Image slot number (0-8, default: 0) |
 | `-R, --remove-image` | Remove an uploaded image from slot |
-| `-L, --list-images` | List uploaded images on the device |
+| `-r, --rotate <degrees>` | Screen rotation: 0, 90, 180, 270 |
 | `-V, --verbose` | Enable verbose output |
 | `-D, --daemon` | Run as daemon (fork to background) |
 | `-h, --help` | Show help message |
