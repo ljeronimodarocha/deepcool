@@ -58,6 +58,14 @@ sudo cmake --install build
 
 ## Usage
 
+### GUI
+
+The GUI (`deepcool-gui`) provides the same controls interactively: connect/refresh, display modes, rotation, and image/GIF upload/removal.
+
+```bash
+sudo ./build/bin/deepcool-gui
+```
+
 ### Display Monitoring (default)
 ```bash
 sudo ./build/bin/deepcool-cli --mode cpu --interval 1000
