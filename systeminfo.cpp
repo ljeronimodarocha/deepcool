@@ -165,14 +165,14 @@ float getGPUUsage() {
         FILE* pipe = popen("nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null", "r");
         if (pipe) {
             char buffer[128];
+            float usage = -1.0f;
             if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-                float usage = atof(buffer);
-                pclose(pipe);
-                if (usage >= 0) {
-                    return usage;
-                }
+                usage = atof(buffer);
             }
-            pclose(pipe);
+            pclose(pipe);  // exactly once, on every path
+            if (usage >= 0) {
+                return usage;
+            }
         }
     }
 

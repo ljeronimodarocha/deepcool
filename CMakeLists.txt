@@ -5,11 +5,13 @@ project(deepcool VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_BUILD_TYPE Release)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Find Qt6 Core/Gui
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
+# Find Qt6 Core/Gui (Concurrent is used by the GUI to run uploads off the UI thread)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
 
 # Find udev and libusb without requiring pkg-config (more portable).
 find_library(UDEV_LIBRARY udev)
@@ -52,6 +54,7 @@ target_link_libraries(deepcool-gui PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Concurrent
     ${UDEV_LIBRARY}
     ${LIBUSB_LIBRARIES}
 )

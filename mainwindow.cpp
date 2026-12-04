@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QGroupBox>
 #include <QLabel>
+#include <QList>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTextEdit>
@@ -13,6 +14,7 @@
 #include <QMessageBox>
 #include <QHeaderView>
 #include <QStatusBar>
+#include <QtConcurrent>
 
 #include "systeminfo.h"
 
@@ -39,6 +41,10 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    // A worker thread may still hold the USB handle; drain it before closing.
+    if (m_uploadWatcher.isRunning()) {
+        m_uploadWatcher.waitForFinished();
+    }
     disconnectDevice();
 }
 
@@ -75,7 +81,7 @@ void MainWindow::buildUi()
     auto *statsLayout = new QHBoxLayout(statsBox);
     statsLayout->setSpacing(18);
 
-    m_cpuName = new QLabel("CPU", statsBox);
+    m_cpuName = new QLabel(getCpuName(), statsBox);
     m_cpuName->setStyleSheet("font-weight: bold;");
     statsLayout->addWidget(m_cpuName);
 
@@ -133,8 +139,9 @@ void MainWindow::buildUi()
 
     connect(m_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [&]() { if (m_connected) applyMode(); });
-    connect(m_fahrenheitBox, &QCheckBox::toggled, this, [&](bool checked) {
-        m_fahrenheitBox->setChecked(checked);
+    connect(m_fahrenheitBox, &QCheckBox::toggled, this, [this]() {
+        // The unit preference changes what the LCD shows, so re-push telemetry now.
+        if (m_connected) updateStats();
     });
 
     // ---- Media ----
@@ -178,6 +185,7 @@ void MainWindow::buildUi()
     connect(m_uploadImageBtn, &QPushButton::clicked, this, &MainWindow::onUploadImage);
     connect(m_uploadGifBtn, &QPushButton::clicked, this, &MainWindow::onUploadGif);
     connect(m_removeImageBtn, &QPushButton::clicked, this, &MainWindow::onRemoveImage);
+    connect(&m_uploadWatcher, &QFutureWatcher<bool>::finished, this, &MainWindow::onUploadFinished);
 
     // ---- Log ----
     m_logView = new QTextEdit(central);
@@ -290,8 +298,8 @@ void MainWindow::onRefresh()
         return;
     }
     populateDeviceCombo();
-    m_autoUpdate = false;
-    m_updateTimer.stop();
+    // Keep auto-update running; a manual refresh is just an extra stats read.
+    m_updateTimer.start(REFRESH_INTERVAL_MS);
     updateStats();
     log("Manual refresh complete.");
 }
@@ -312,16 +320,21 @@ void MainWindow::updateStats()
 
     bool ok = m_device.updateDisplay(data);
 
-    m_cpuTemp->setText(QString("%1 °C").arg(data.cpuTemp, 0, 'f', 1));
+    // Temperature labels follow the selected unit (device always receives °C).
+    const QString unit = data.useFahrenheit ? QStringLiteral("°F") : QStringLiteral("°C");
+    m_cpuTemp->setText(QString("%1 %2").arg(data.cpuTemp, 0, 'f', 1).arg(unit));
     m_cpuUsage->setText(QString("%1%").arg(data.cpuUsage, 0, 'f', 1));
-    m_gpuTemp->setText(QString("%1 °C").arg(data.gpuTemp, 0, 'f', 1));
+    m_gpuTemp->setText(QString("%1 %2").arg(data.gpuTemp, 0, 'f', 1).arg(unit));
     m_gpuUsage->setText(QString("%1%").arg(data.gpuUsage, 0, 'f', 1));
     m_ramUsage->setText(QString("%1%").arg(data.ramUsage, 0, 'f', 1));
 
-    statusBar()->showMessage(QString("CPU %1%2 | GPU %3%2 | RAM %4%3 %5")
-        .arg(data.cpuTemp, 0, 'f', 1).arg("%")
+    statusBar()->showMessage(QString("CPU %1%2 (%3%) | GPU %4%2 (%5%) | RAM %6% | Display %7")
+        .arg(data.cpuTemp, 0, 'f', 1)
+        .arg(unit)
+        .arg(data.cpuUsage, 0, 'f', 0)
         .arg(data.gpuTemp, 0, 'f', 1)
-        .arg(data.ramUsage, 0, 'f', 1)
+        .arg(data.gpuUsage, 0, 'f', 0)
+        .arg(data.ramUsage, 0, 'f', 0)
         .arg(ok ? "OK" : "FAIL"));
 }
 
@@ -345,44 +358,86 @@ void MainWindow::applyRotation()
 void MainWindow::onUploadImage()
 {
     if (!m_connected) { log("Connect to a device first."); return; }
+    if (m_uploadWatcher.isRunning()) { log("An upload is already in progress."); return; }
     QString path = QFileDialog::getOpenFileName(this, "Upload Image", QString(),
         "Images (*.png *.jpg *.jpeg *.bmp)");
     if (path.isEmpty()) {
         return;
     }
-    int slot = m_slotSpin->value();
-    if (m_device.uploadImage(path, slot)) {
-        log(QString("Image uploaded to slot %1").arg(slot));
-        if (m_device.displayImage(slot)) {
-            log("Image displayed on screen.");
-        }
-    } else {
-        log("Failed to upload image.");
-    }
+    startBackgroundUpload(false, path);
 }
 
 void MainWindow::onUploadGif()
 {
     if (!m_connected) { log("Connect to a device first."); return; }
+    if (m_uploadWatcher.isRunning()) { log("An upload is already in progress."); return; }
     QString path = QFileDialog::getOpenFileName(this, "Upload GIF", QString(),
         "GIF (*.gif)");
     if (path.isEmpty()) {
         return;
     }
-    int slot = m_slotSpin->value();
-    if (m_device.uploadGif(path, slot)) {
-        log(QString("GIF uploaded to slot %1").arg(slot));
-        if (m_device.displayImage(slot, true)) {
-            log("GIF displayed on screen.");
+    startBackgroundUpload(true, path);
+}
+
+void MainWindow::startBackgroundUpload(bool gif, const QString &path)
+{
+    const int slot = m_slotSpin->value();
+
+    // Encode + transfer + flash write can take seconds, so run it on a worker
+    // thread. The update timer drives the same device handle, so pause it and
+    // lock every control that touches the device while the worker owns it.
+    m_updateTimer.stop();
+    setControlsBusy(true);
+    statusBar()->showMessage(gif ? "Uploading GIF..." : "Uploading image...");
+    log(QString("Uploading %1 to slot %2: %3").arg(gif ? "GIF" : "image").arg(slot).arg(path));
+
+    DeepCoolDevice *device = &m_device;
+    m_uploadWatcher.setFuture(QtConcurrent::run([device, path, slot, gif]() {
+        const bool uploaded = gif ? device->uploadGif(path, slot)
+                                  : device->uploadImage(path, slot);
+        if (!uploaded) {
+            return false;
         }
+        return device->displayImage(slot, gif);
+    }));
+}
+
+void MainWindow::onUploadFinished()
+{
+    const bool ok = m_uploadWatcher.isFinished() ? m_uploadWatcher.result() : false;
+    setControlsBusy(false);
+    if (m_connected) {
+        if (m_autoUpdate) {
+            m_updateTimer.start(REFRESH_INTERVAL_MS);
+        }
+        updateStats();
+    }
+    if (ok) {
+        log("Upload complete; slot displayed on the LCD.");
+        statusBar()->showMessage("Upload complete");
     } else {
-        log("Failed to upload GIF.");
+        log("Upload failed.");
+        statusBar()->showMessage("Upload failed");
+    }
+}
+
+void MainWindow::setControlsBusy(bool busy)
+{
+    QList<QWidget *> widgets = {
+        m_connectBtn, m_refreshBtn, m_modeCombo, m_rotationCombo, m_mediaRotationCombo,
+        m_fahrenheitBox, m_slotSpin, m_uploadImageBtn, m_uploadGifBtn, m_removeImageBtn,
+    };
+    for (QWidget *w : widgets) {
+        if (w) {
+            w->setEnabled(!busy);
+        }
     }
 }
 
 void MainWindow::onRemoveImage()
 {
     if (!m_connected) { log("Connect to a device first."); return; }
+    if (m_uploadWatcher.isRunning()) { log("An upload is already in progress."); return; }
     int slot = m_slotSpin->value();
     if (m_device.removeImage(slot)) {
         log(QString("Image removed from slot %1").arg(slot));

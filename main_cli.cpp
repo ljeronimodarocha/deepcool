@@ -343,7 +343,7 @@ int main(int argc, char *argv[])
         default:  rotation = ROTATION_0;   break;
     }
 
-    // Set rotation before init so it's applied during initialization
+    // Set the display mode before init so updateDisplay() uses it from the first tick
     device.setDisplayMode(displayMode);
 
     // Always initialize the device to Machine Info mode
@@ -433,9 +433,6 @@ int main(int argc, char *argv[])
         logInfo(QString("Rotation: %1°").arg(rotateDeg));
     }
     logInfo("");
-
-    // Set display mode (affects what's shown in GHz position)
-    device.setDisplayMode(displayMode);
 
     // Initial CPU usage read (need two samples)
     getCPUUsage();

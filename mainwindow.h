@@ -3,6 +3,7 @@
 
 #include <QMainWindow>
 #include <QTimer>
+#include <QFutureWatcher>
 #include "deepcooldevice.h"
 
 QT_BEGIN_NAMESPACE
@@ -37,6 +38,7 @@ private slots:
     void onUploadImage();
     void onUploadGif();
     void onRemoveImage();
+    void onUploadFinished();        // background upload result
 
     void log(const QString &message);
 
@@ -50,9 +52,12 @@ private:
     void updateStats();              // read telemetry + push to device
     void applyMode();
     void applyRotation();
+    void startBackgroundUpload(bool gif, const QString &path);
+    void setControlsBusy(bool busy); // block UI while a worker owns the device
 
     DeepCoolDevice m_device;
     QTimer m_updateTimer;
+    QFutureWatcher<bool> m_uploadWatcher;
     bool m_connected = false;
     bool m_autoUpdate = true;
 

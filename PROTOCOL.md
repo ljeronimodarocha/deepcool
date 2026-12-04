@@ -201,14 +201,16 @@ while (running) {
 |---------|----------|-------------|
 | 0x01 | 0x02 | Display data update |
 | 0x02 | 0x01 | Configuration (rotation + settings) |
-| 0x03 | 0x01 | Setup |
+| 0x03 | 0x01 | Display mode (1 dashboard, 2 images, 3 recorder) |
 | 0x04 | 0x01 | Setup |
 | 0x05 | 0x01 | Setup |
 | 0x06 | 0x01 | Setup |
 | 0x07 | 0x01 | Setup |
-| 0x08 | 0x01 | Setup |
+| 0x08 | 0x01 | Setup / show stored media slot |
+| 0x09 | 0x01 | Delete stored media slot |
 | 0x0A | 0x01 | Mode switch |
 | 0x0B | 0x01 | Setup |
+| 0x0F | 0x01 | Start media download |
 | 0x10 | 0x02 | Status request |
 | 0x12 | 0x01 | Device info request |
 | 0x15 | 0x01 | Display label |
@@ -250,73 +252,63 @@ rotation value (0x00-0x03). Byte 5 remains 0xFF when in Machine Info mode.
 
 ## Image/GIF Upload Protocol
 
-The MYSTIQUE 360 supports uploading custom images and animated GIFs via the DeepCreative software.
-The upload commands use the same 48-byte packet structure on **endpoint 0x01**.
+The MYSTIQUE stores media in slots addressed by a 32-character ASCII file id.
+Upload traffic goes to **endpoint 0x01** (replies on 0x81) and mixes 48-byte
+command packets with raw binary frames.
 
-### Image Mode Commands
+### Commands used by this implementation
 
 | Command | Endpoint | Description |
 |---------|----------|-------------|
-| `0x0C` | 0x01 | Switch to Image mode |
-| `0x0D` | 0x01 | Upload image data (chunked) |
-| `0x0E` | 0x01 | Commit uploaded image to slot |
-| `0x0F` | 0x01 | Remove image from slot |
-| `0x11` | 0x01 | Query image info/status (pass slot number) |
+| `0x03` | 0x01 | Display mode: payload `01` = dashboard, `02` = image gallery, `03` = recorder |
+| `0x0F` | 0x01 | Start download (empty payload); device acks on 0x81 |
+| raw | 0x01 | 64-byte `DCLd` header, then the JPEG body as raw 64-byte chunks |
+| raw | 0x01 | `dcldfinish` ASCII marker, zero-padded to 55 bytes (no reply) |
+| `0x08` | 0x01 | Show stored slot: payload `type slot` (`0` = still, `1` = animation) |
+| `0x09` | 0x01 | Delete stored slot: payload `type slot` |
 
-### Image Upload Procedure
+### DCLd header (64 raw bytes — no packet header or packet checksum)
 
-1. **Switch to Image Mode**: Send command `0x0C` on endpoint 0x01
-2. **Initiate Upload**: Send command `0x0D` with payload containing slot number and file size (uint32 LE)
-3. **Transfer Chunks**: Send command `0x0D` repeatedly with chunk data (max 44 bytes per chunk)
-4. **Commit**: Send command `0x0E` with slot number to save the image
-5. **Verify**: Send command `0x11` to verify the image was saved
-6. **List Images**: Send command `0x11` for each slot (0-8) to query occupancy
+| Offset | Content |
+|--------|---------|
+| 0-3 | `DCLd` magic |
+| 4 | File type: `1` = still image, `2` = animation |
+| 5-8 | Payload size (u32 LE) |
+| 9-10 | Sum of payload bytes (u16 LE) |
+| 11-12 | Zero |
+| 13-14 | Frame count (u16 LE) — 0 for stills |
+| 15-16 | Total duration in ms (u16 LE) — 0 for stills |
+| 17-18 | Frame index (u16 LE) — 0 for stills |
+| 20-51 | 32-char file id (zero padded) |
+| 62-63 | Checksum of bytes 0-61 (u16 LE) |
 
-### Image Parameters
+### Upload procedure (`uploadImageData`)
+
+1. Enter image mode: `0x03` with payload `02`.
+2. Send `0x0F` with an empty payload, wait ~50 ms, read the reply on 0x81.
+3. Send the 64-byte `DCLd` header, wait ~10 ms.
+4. Send the JPEG body as raw 64-byte chunks on endpoint 0x01.
+5. Send the 55-byte `dcldfinish` marker.
+6. Wait ~1 s while the device writes the slot to flash.
+
+Animations repeat steps 3-4 once per frame with file type `2` and the frame
+count/duration/index fields filled; this implementation approximates 100 ms
+per frame.
+
+### Media parameters
 
 | Parameter | Value |
 |-----------|-------|
-| Max images per device | 9 |
-| Max image size | 5 MB |
-| Max GIF size | 25 MB |
-| LCD resolution | 640x480 |
-| Pixel format | RGB565 (likely) |
-| GIF handling | Converted to JPG frames by DeepCreative |
+| Slots | 9 stills + 9 animations, keyed by the 32-char id |
+| Max payload | 2 MiB per image / per GIF frame |
+| LCD resolution | 480x640 (portrait) |
+| Encoding | baseline JPEG, quality 92, centred on a black canvas |
+| Rotation | applied locally before upload (see caveat below) |
 
-### Initiation Payload (command 0x0D)
+### Rotation caveat
 
-```
-Byte 0:  0x01 (upload start flag)
-Byte 1:  Slot number (0-8)
-Byte 2-5: File size (uint32 little-endian)
-```
-
-### Chunk Payload (command 0x0D)
-
-```
-Byte 0:  0x02 (chunk flag)
-Byte 1:  Chunk index
-Byte 2-45: Image data (up to 44 bytes)
-```
-
-### Commit Payload (command 0x0E)
-
-```
-Byte 0:  0x03 (commit flag)
-Byte 1:  Slot number (0-8)
-```
-
-### Status Response
-
-Query current mode with command `0x10` on endpoint 0x02:
-- Byte 5 = `0xFF` = Machine Info mode
-- Byte 5 = `0x00` = Image/GIF mode
-
-## References
-
-- Implementation: `deepcooldevice.cpp`
-- Protocol reverse-engineered from USB captures of Windows DeepCreative software
-- DeepCreative API endpoints: `mystique/upload-image`, `mystique/remove-image`
+The firmware accepts the `0x02` rotation byte but the panel does not visibly
+rotate, so images are rotated in software before encoding.
 
 ## References
 

@@ -17,8 +17,18 @@ QString Device::getDeviceNameFromIds(uint16_t vid, uint16_t pid)
             case 0x0006: return "DeepCool LS520/LS720 SE DIGITAL";
             case 0x0007: return "DeepCool MORPHEUS";
             case 0x0008: return "DeepCool AG400/AG620 DIGITAL";
-            case 0x0009: return "DeepCool MYSTIQUE";
-            case 0x000A: return "DeepCool CH510 DIGITAL";
+            case 0x0009: return "DeepCool MYSTIQUE 240/360";
+            case 0x000A: return "DeepCool LD240/LD360";
+            case 0x000C: return "DeepCool LP240/LP360";
+            case 0x000D: return "DeepCool LQ240/LQ360";
+            case 0x000F: return "DeepCool ASSASSIN IV VC VISION";
+            case 0x0010: return "DeepCool AK400 DIGITAL PRO";
+            case 0x0011: return "DeepCool AK500 DIGITAL PRO";
+            case 0x0012: return "DeepCool AK620 DIGITAL PRO";
+            case 0x0013: return "DeepCool CH170 DIGITAL";
+            case 0x0015: return "DeepCool CH360 DIGITAL";
+            case 0x0016: return "DeepCool CH270 DIGITAL";
+            case 0x001B: return "DeepCool CH690 DIGITAL";
             default: return QString("DeepCool Device (PID: 0x%1)").arg(pid, 4, 16, QChar('0'));
         }
     }

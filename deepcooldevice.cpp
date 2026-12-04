@@ -149,31 +149,8 @@ bool DeepCoolDevice::verifyDevice()
     }
 
     if (vendor == DEEPCOOL_VENDOR_ID) {
-        switch (product) {
-            case 0x0001: deviceName = "DeepCool AK400 DIGITAL"; break;
-            case 0x0002: deviceName = "DeepCool AK620 DIGITAL"; break;
-            case 0x0003: deviceName = "DeepCool AK500 DIGITAL"; break;
-            case 0x0004: deviceName = "DeepCool AK500S DIGITAL"; break;
-            case 0x0005: deviceName = "DeepCool CH560 DIGITAL"; break;
-            case 0x0006: deviceName = "DeepCool LS520/LS720 SE DIGITAL"; break;
-            case 0x0007: deviceName = "DeepCool MORPHEUS"; break;
-            case 0x0008: deviceName = "DeepCool AG400/AG620 DIGITAL"; break;
-            case 0x0009: deviceName = "DeepCool MYSTIQUE 240/360"; break;
-            case 0x000A: deviceName = "DeepCool LD240/LD360"; break;
-            case 0x000C: deviceName = "DeepCool LP240/LP360"; break;
-            case 0x000D: deviceName = "DeepCool LQ240/LQ360"; break;
-            case 0x000F: deviceName = "DeepCool ASSASSIN IV VC VISION"; break;
-            case 0x0010: deviceName = "DeepCool AK400 DIGITAL PRO"; break;
-            case 0x0011: deviceName = "DeepCool AK500 DIGITAL PRO"; break;
-            case 0x0012: deviceName = "DeepCool AK620 DIGITAL PRO"; break;
-            case 0x0013: deviceName = "DeepCool CH170 DIGITAL"; break;
-            case 0x0015: deviceName = "DeepCool CH360 DIGITAL"; break;
-            case 0x0016: deviceName = "DeepCool CH270 DIGITAL"; break;
-            case 0x001B: deviceName = "DeepCool CH690 DIGITAL"; break;
-            default:
-                deviceName = QString("DeepCool Device (PID: 0x%1)").arg(product, 4, 16, QChar('0'));
-                break;
-        }
+        // Single source of truth: shared with --list via Device::getDeviceNameFromIds
+        deviceName = getDeviceNameFromIds(vendor, product);
         return true;
     }
 
@@ -214,7 +191,11 @@ bool DeepCoolDevice::sendData(const QByteArray &data)
             (unsigned char*)data.constData(), data.size(),
             &bytesWritten, 1000
         );
-        return (ret >= 0);
+        if (ret < 0) {
+            return false;
+        }
+        // A short transfer means the device did not accept the whole packet.
+        return (bytesWritten == data.size());
     }
 
     return false;
@@ -291,32 +272,33 @@ bool DeepCoolDevice::initMachineInfoMode()
 
     // Init sequence uses endpoint 0x01, not 0x02!
     auto sendInitPacket = [this](quint8 cmd, const QByteArray& payload) -> QByteArray {
-        QByteArray packet(48, 0);
-        packet[0] = static_cast<char>(0xAA);
-        packet[1] = 0x2E;
-        packet[2] = cmd;
+        QByteArray packet = buildPacket(cmd, payload);
 
-        for (int i = 0; i < payload.size() && i < 39; i++) {
-            packet[3 + i] = payload[i];
+        if (deviceInfo.type == DEVICE_TYPE_HID) {
+            // HID devices are opened via the file descriptor, not a libusb handle
+            if (!sendData(packet)) {
+                return QByteArray();
+            }
+            return receiveData(64);
         }
-
-        packet[42] = 0x48;
-        packet[43] = 0x49;
-        packet[44] = 0x44;
-        packet[45] = 0x43;
-
-        quint16 checksum = 0;
-        for (int j = 0; j < 46; ++j) {
-            checksum += static_cast<quint8>(packet[j]);
-        }
-        packet[46] = static_cast<char>(checksum & 0xFF);
-        packet[47] = static_cast<char>((checksum >> 8) & 0xFF);
 
         int transferred = 0;
-        libusb_bulk_transfer(deviceHandle, 0x01, (unsigned char*)packet.data(), 48, &transferred, 1000);
+        int ret = libusb_bulk_transfer(deviceHandle, 0x01,
+            (unsigned char*)packet.data(), packet.size(),
+            &transferred, 1000);
+        if (ret < 0) {
+            return QByteArray();
+        }
 
         QByteArray response(64, 0);
-        libusb_bulk_transfer(deviceHandle, 0x81, (unsigned char*)response.data(), 64, &transferred, 1000);
+        int responseBytes = 0;
+        int retResp = libusb_bulk_transfer(deviceHandle, 0x81,
+            (unsigned char*)response.data(), 64,
+            &responseBytes, 1000);
+        if (retResp < 0) {
+            return QByteArray();
+        }
+        response.resize(responseBytes);
 
         return response;
     };
@@ -483,10 +465,14 @@ bool DeepCoolDevice::updateDisplay(const SystemData &data)
         cpuMhz = 3500;
     }
 
-    // Get sensor values
-    quint8 cpuTemp = static_cast<quint8>(qBound(0.0f, data.cpuTemp, 127.0f));
+    // Get sensor values. The device firmware expects and stores Celsius,
+    // regardless of the unit preference requested for display.
+    float cpuTempC = data.useFahrenheit ? (data.cpuTemp - 32.0f) * 5.0f / 9.0f : data.cpuTemp;
+    float gpuTempC = data.useFahrenheit ? (data.gpuTemp - 32.0f) * 5.0f / 9.0f : data.gpuTemp;
+
+    quint8 cpuTemp = static_cast<quint8>(qBound(0.0f, cpuTempC, 127.0f));
     quint8 cpuUsage = static_cast<quint8>(qBound(0.0f, data.cpuUsage, 100.0f));
-    quint8 gpuTemp = static_cast<quint8>(qBound(0.0f, data.gpuTemp, 127.0f));
+    quint8 gpuTemp = static_cast<quint8>(qBound(0.0f, gpuTempC, 127.0f));
 
     // In GPU_FOCUS mode, swap CPU and GPU temps
     quint8 mainTemp = cpuTemp;
